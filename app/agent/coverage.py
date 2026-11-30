@@ -40,8 +40,9 @@ def describe_months(months: list[int]) -> str:
     return ", ".join(f"{_name(m)} ({m})" for m in months)
 
 
-def load_coverage(route_container=None, asrs_container=None) -> dict[str, str]:
-    """{"routes": "...", "asrs": "..."} for the prompt; UNKNOWN for a source that fails."""
+def load_coverage(route_container=None, asrs_container=None, network=None) -> dict[str, str]:
+    """{"routes", "asrs", "network"} for the prompt; UNKNOWN for a source that fails.
+    network: a callable returning the graph status (default route_network.network_status)."""
     from app.asrs import store
 
     coverage = {}
@@ -54,6 +55,9 @@ def load_coverage(route_container=None, asrs_container=None) -> dict[str, str]:
         except Exception as e:  # Cosmos unreachable: the agent still starts
             log.warning("Could not read %s coverage: %s", key, e)
             coverage[key] = UNKNOWN
+    if network is None:
+        from app.tools.route_network import network_status as network
+    coverage["network"] = network()
     return coverage
 
 

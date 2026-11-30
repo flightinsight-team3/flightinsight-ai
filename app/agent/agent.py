@@ -1,5 +1,6 @@
-"""FlightInsight agent: an LLM that answers with three tools: route delay statistics, delay
-rankings of airlines and airports, and ASRS safety report search.
+"""FlightInsight agent: an LLM that answers with tools: route delay statistics, delay rankings
+of airlines and airports, ASRS safety report search, and (when the Gremlin graph is loaded) the
+route network: nonstop destinations, hubs and one-stop connections.
 
     agent = build_agent("gemini")          # or "ollama"
     answer = ask(agent, "How on time is ATL to ORD, and do pilots report delay pressure?")
@@ -19,6 +20,7 @@ from langchain_core.tools import BaseTool, tool
 
 from app.names import airport_list
 from app.tools.delay_breakdown import get_delay_breakdown
+from app.tools.route_network import query_route_network
 from app.tools.route_stats import get_city_route_stats
 from app.tools.safety_search import search_safety_reports
 
@@ -31,6 +33,7 @@ using tools. Data currently loaded:
 - Route statistics (BTS on-time data for flights between the 30 busiest US airports):
   {routes}.
 - NASA ASRS voluntary safety reports: {asrs}.
+- Route network graph (nonstop routes, hubs, connections): {network}.
 
 Tools:
 - get_route_delay_stats: one route between two airports or cities, per month and per airline.
@@ -42,6 +45,7 @@ Tools:
   removed for privacy, so the airport_code filter matches few reports. If a filtered search
   returns fewer than 3 reports, search again without airport_code and say that the results
   are not specific to that airport.
+{network_tool}
 
 The 30 airports, by city: {airports}.
 
@@ -75,10 +79,28 @@ class Answer:
     messages: list[BaseMessage] = field(default_factory=list)  # whole conversation so far
 
 
+NETWORK_TOOL = """\
+- query_route_network: kind="nonstop" (where can I fly nonstop from an airport or city),
+  kind="hubs" (the biggest hubs) or kind="connections" (direct and one-stop options between
+  two airports or cities, best chance of both legs on time first). These are historical
+  network paths from flight data, not bookable flights or schedules."""
+NO_NETWORK_TOOL = """\
+- There is no route network tool yet. For nonstop destinations, hubs or connections, say this
+  feature is not available yet; do not guess routes."""
+
+
+def network_ready(coverage: dict[str, str]) -> bool:
+    return coverage.get("network", "").startswith("ready")
+
+
 def build_system_prompt(coverage: dict[str, str]) -> str:
-    """SYSTEM_PROMPT with the loaded months (see coverage.load_coverage) and the airport list."""
+    """SYSTEM_PROMPT with the loaded data (see coverage.load_coverage) and the airport list."""
     return SYSTEM_PROMPT.format(
-        routes=coverage["routes"], asrs=coverage["asrs"], airports=airport_list()
+        routes=coverage["routes"],
+        asrs=coverage["asrs"],
+        network=coverage.get("network", "not configured"),
+        network_tool=NETWORK_TOOL if network_ready(coverage) else NO_NETWORK_TOOL,
+        airports=airport_list(),
     )
 
 
@@ -86,6 +108,7 @@ def build_tools(
     search: Callable[..., list[dict]] = search_safety_reports,
     route_stats: Callable[..., dict] = get_city_route_stats,
     delay_breakdown: Callable[..., dict] = get_delay_breakdown,
+    route_network: Callable[..., dict] | None = None,
 ) -> list[BaseTool]:
     """The agent's tools. Errors are returned as text so the LLM can fix its arguments."""
 
@@ -152,7 +175,25 @@ def build_tools(
         """
         return run(lambda: delay_breakdown(by, start_month, end_month, metric, order, top_n))
 
-    return [search_tool, route_tool, delay_tool]
+    tools = [search_tool, route_tool, delay_tool]
+    if route_network is None:
+        return tools
+
+    @tool("query_route_network", parse_docstring=True)
+    def network_tool(
+        kind: str, origin: str | None = None, dest: str | None = None, top_n: int = 10
+    ) -> str:
+        """Route network from the airport graph: nonstop destinations, hubs, connections.
+
+        Args:
+            kind: "nonstop", "hubs" or "connections".
+            origin: Airport code or city; needed for "nonstop" and "connections".
+            dest: Airport code or city; needed for "connections".
+            top_n: How many results to return, 1 to 30.
+        """
+        return run(lambda: route_network(kind, origin, dest, top_n))
+
+    return [*tools, network_tool]
 
 
 def run(call: Callable[[], list[dict] | dict]) -> str:
@@ -164,7 +205,8 @@ def run(call: Callable[[], list[dict] | dict]) -> str:
         return f"Error: the data service failed ({type(e).__name__}: {e})"
     if not results:
         return "No results."
-    if isinstance(results, dict) and not (results.get("routes") or results.get("ranking")):
+    data_keys = ("routes", "ranking", "hubs", "destinations", "direct", "one_stop")
+    if isinstance(results, dict) and not any(results.get(k) for k in data_keys):
         return "No results for these airports or months."
     return json.dumps(results, ensure_ascii=False, default=str)
 
@@ -186,8 +228,12 @@ def build_agent(
     llm=None,
     tools=None,
     system_prompt: str | None = None,
+    coverage: dict[str, str] | None = None,
 ):
-    """A LangGraph agent. Pass llm/tools to use your own (tests use fakes).
+    """A LangGraph agent. Pass llm/tools/system_prompt to use your own (tests use fakes).
+
+    coverage (from coverage.load_coverage, read once if not given) sets the prompt's data
+    months and whether the route network tool is included.
 
     For Gemini, lighter models take over when the main one fails (see llm.fallback_llms);
     Answer.model says which one answered."""
@@ -195,19 +241,22 @@ def build_agent(
     from langchain.agents.middleware import ModelFallbackMiddleware
 
     middleware = []
-    if system_prompt is None:
-        from app.agent.coverage import load_coverage
+    if system_prompt is None or tools is None:
+        if coverage is None:
+            from app.agent.coverage import load_coverage
 
-        system_prompt = build_system_prompt(load_coverage())
+            coverage = load_coverage()
+        system_prompt = system_prompt or build_system_prompt(coverage)
+        if tools is None:
+            network = query_route_network if network_ready(coverage) else None
+            tools = build_tools(route_network=network)
     if llm is None:
         from app.agent.llm import fallback_llms, make_llm
 
         llm = make_llm(provider, model)
         if fallbacks := fallback_llms(provider, model):
             middleware.append(ModelFallbackMiddleware(*fallbacks))
-    return create_agent(
-        llm, tools or build_tools(), system_prompt=system_prompt, middleware=middleware
-    )
+    return create_agent(llm, tools, system_prompt=system_prompt, middleware=middleware)
 
 
 def ask(agent, question: str, history: Sequence[BaseMessage] = ()) -> Answer:

@@ -43,8 +43,11 @@ def test_asrs_months_drop_stray_reports():
 
 def test_load_coverage_survives_an_unreachable_source():
     routes = FakeMonths({202402: 1, 202401: 1})
-    coverage = load_coverage(route_container=routes, asrs_container=Broken())
+    coverage = load_coverage(
+        route_container=routes, asrs_container=Broken(), network=lambda: "not configured"
+    )
     assert coverage == {
         "routes": "January 2024 to February 2024 (202401-202402)",
         "asrs": UNKNOWN,
+        "network": "not configured",
     }
