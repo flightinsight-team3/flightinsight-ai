@@ -1,6 +1,6 @@
 # app/
 
-LangChain agent (`agent/`) and Streamlit chat UI (`ui/`), plus the three chatbot tools.
+LangChain agent (`agent/`) and Streamlit chat UI (`ui/`), plus the chatbot tools.
 
 Status, data coverage and the LLM comparison: [docs/ai-vector-search-progress.md](../docs/ai-vector-search-progress.md).
 
@@ -33,8 +33,12 @@ answer.text, answer.tool_calls, answer.seconds
 | Tool | File | Data source | Status |
 |---|---|---|---|
 | `search_safety_reports(query, filters, top_k)` | `tools/safety_search.py` | Cosmos `asrs_reports` vector search | Done |
-| `get_route_delay_stats(origin, dest, start_month, end_month)` | `tools/route_stats.py` | Cosmos `route_summaries` | Done (same signature as `cosmos/route_queries.py`) |
-| `find_alternative_routes(origin, dest)` | — | Cosmos Gremlin `route_network` | Waiting on graph queries |
+| `get_route_delay_stats(origin, dest, start_month, end_month)` | `tools/route_stats.py` | Cosmos `route_summaries` | Done. Same signature as `cosmos/route_queries.py`; the agent's version (`get_city_route_stats`) also takes city names and combines a city's airports |
+| `get_delay_breakdown(by, start_month, end_month, metric, order, top_n)` | `tools/delay_breakdown.py` | Cosmos `route_summaries` | Done. Ranks airlines or airports, flight-weighted |
+| `find_alternative_routes(origin, dest)` | `cosmos/graph_queries.py` | Cosmos Gremlin `route_network` | Function exists; not in the agent until the graph is loaded |
+
+`names.py` lists the 30 airports (with cities) and airline names. `agent/coverage.py` reads the
+loaded months from Cosmos when the agent starts, so the prompt always names the right months.
 
 `asrs/` holds the ASRS pieces shared by the search tool and `scripts/embed_asrs.py`:
 CSV parsing (`parse.py`), Ollama embeddings (`embeddings.py`) and the Cosmos container (`store.py`).
