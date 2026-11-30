@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.tools.route_stats import get_route_delay_stats
+from app.tools.route_stats import get_city_route_stats, get_route_delay_stats
 
 
 class FakeContainer:
@@ -47,3 +47,47 @@ def test_month_range():
 def test_bad_arguments_raise(args, message):
     with pytest.raises(ValueError, match=message):
         get_route_delay_stats(*args, container=FakeContainer())
+
+
+def fake_lookup(found):
+    calls = []
+
+    def lookup(origin, dest, start, end):
+        calls.append((origin, dest))
+        return [doc for doc in found if doc["id"].startswith(f"{origin}-{dest}-")]
+
+    return lookup, calls
+
+
+def doc(route_id, flights, completed, on_time, delay, cancelled=0):
+    totals = {"flights": flights, "completed_flights": completed, "cancelled": cancelled,
+              "on_time_rate": on_time, "avg_arr_delay_min": delay}  # fmt: skip
+    return {"id": route_id, "month_key": int(route_id[-6:]), "totals": totals}
+
+
+def test_city_with_several_airports_queries_each_pair_and_combines():
+    found = [doc("SEA-JFK-202401", 186, 180, 0.80, 10.0, cancelled=6),
+             doc("SEA-EWR-202401", 100, 100, 0.60, 30.0)]  # fmt: skip
+    lookup, calls = fake_lookup(found)
+
+    result = get_city_route_stats("Seattle", "New York", 202401, lookup=lookup)
+
+    assert calls == [("SEA", "EWR"), ("SEA", "JFK"), ("SEA", "LGA")]
+    assert result["dest_airports"] == ["EWR", "JFK", "LGA"]
+    [combined] = result["combined_by_month"]
+    assert combined["routes"] == ["SEA-EWR-202401", "SEA-JFK-202401"]
+    assert combined["flights"] == 286
+    assert combined["on_time_rate"] == round((180 * 0.8 + 100 * 0.6) / 280, 4)
+    assert combined["avg_arr_delay_min"] == round((180 * 10 + 100 * 30) / 280, 1)
+    assert combined["cancel_rate"] == round(6 / 286, 4)
+
+
+def test_single_airport_pair_has_no_combined_total():
+    lookup, calls = fake_lookup([doc("ATL-ORD-202401", 425, 413, 0.7724, 12.9)])
+    result = get_city_route_stats("atl", "ORD", 202401, lookup=lookup)
+    assert calls == [("ATL", "ORD")] and "combined_by_month" not in result
+
+
+def test_same_airport_is_rejected():
+    with pytest.raises(ValueError, match="same airport"):
+        get_city_route_stats("ORD", "ORD", 202401, lookup=fake_lookup([])[0])

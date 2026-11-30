@@ -1,5 +1,5 @@
-"""FlightInsight agent: an LLM that answers with two tools, route delay statistics and ASRS
-safety report search.
+"""FlightInsight agent: an LLM that answers with three tools: route delay statistics, delay
+rankings of airlines and airports, and ASRS safety report search.
 
     agent = build_agent("gemini")          # or "ollama"
     answer = ask(agent, "How on time is ATL to ORD, and do pilots report delay pressure?")
@@ -9,6 +9,7 @@ safety report search.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -16,7 +17,9 @@ from dataclasses import dataclass, field
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 
-from app.tools.route_stats import get_route_delay_stats
+from app.names import airport_list
+from app.tools.delay_breakdown import get_delay_breakdown
+from app.tools.route_stats import get_city_route_stats
 from app.tools.safety_search import search_safety_reports
 
 NARRATIVE_CHARS = 1200  # per report sent to the LLM; full narratives can be ~12,000 chars
@@ -24,13 +27,23 @@ RECURSION_LIMIT = 12  # LangGraph steps per question (each tool round trip is 2)
 
 SYSTEM_PROMPT = """\
 You are FlightInsight AI. You answer questions about US flight delays and aviation safety
-using two tools. Data currently loaded:
-- get_route_delay_stats: BTS on-time statistics per route and month. Only January 2024
-  (month 202401) is loaded, for flights between the 30 busiest US airports.
-- search_safety_reports: NASA ASRS voluntary safety reports, January to March 2024
-  (202401-202403). Most reports have their airport removed for privacy, so the airport_code
-  filter matches few reports. If a filtered search returns fewer than 3 reports, search again
-  without airport_code and say that the results are not specific to that airport.
+using tools. Data currently loaded:
+- Route statistics (BTS on-time data for flights between the 30 busiest US airports):
+  {routes}.
+- NASA ASRS voluntary safety reports: {asrs}.
+
+Tools:
+- get_route_delay_stats: one route between two airports or cities, per month and per airline.
+  A city with several airports (New York, Chicago, Washington) is searched as a whole and
+  comes with a combined total; mention which airports were included.
+- get_delay_breakdown: rank airlines, departure airports or arrival airports by average
+  arrival delay, on-time rate or cancellation rate across all loaded routes.
+- search_safety_reports: semantic search over ASRS reports. Most reports have their airport
+  removed for privacy, so the airport_code filter matches few reports. If a filtered search
+  returns fewer than 3 reports, search again without airport_code and say that the results
+  are not specific to that airport.
+
+The 30 airports, by city: {airports}.
 
 Rules:
 - Use the tools for every number and every report you mention. Never invent statistics.
@@ -60,9 +73,17 @@ class Answer:
     messages: list[BaseMessage] = field(default_factory=list)  # whole conversation so far
 
 
+def build_system_prompt(coverage: dict[str, str]) -> str:
+    """SYSTEM_PROMPT with the loaded months (see coverage.load_coverage) and the airport list."""
+    return SYSTEM_PROMPT.format(
+        routes=coverage["routes"], asrs=coverage["asrs"], airports=airport_list()
+    )
+
+
 def build_tools(
     search: Callable[..., list[dict]] = search_safety_reports,
-    route_stats: Callable[..., list[dict]] = get_route_delay_stats,
+    route_stats: Callable[..., dict] = get_city_route_stats,
+    delay_breakdown: Callable[..., dict] = get_delay_breakdown,
 ) -> list[BaseTool]:
     """The agent's tools. Errors are returned as text so the LLM can fix its arguments."""
 
@@ -101,17 +122,38 @@ def build_tools(
         """On-time statistics for one route, one result per month, overall and per airline.
 
         Args:
-            origin: Departure airport, 3-letter code, e.g. ATL.
-            dest: Arrival airport, 3-letter code, e.g. ORD.
+            origin: Departure airport code (ATL) or city (Atlanta, New York).
+            dest: Arrival airport code (ORD) or city (Chicago).
             start_month: First month, yyyymm, e.g. 202401.
             end_month: Last month, yyyymm. Defaults to start_month.
         """
         return run(lambda: route_stats(origin, dest, start_month, end_month))
 
-    return [search_tool, route_tool]
+    @tool("get_delay_breakdown", parse_docstring=True)
+    def delay_tool(
+        by: str,
+        start_month: int,
+        end_month: int | None = None,
+        metric: str = "avg_arr_delay_min",
+        order: str = "worst",
+        top_n: int = 10,
+    ) -> str:
+        """Rank airlines or airports by delays across all loaded routes, flight-weighted.
+
+        Args:
+            by: "airline", "origin" (departure airports) or "dest" (arrival airports).
+            start_month: First month, yyyymm, e.g. 202401.
+            end_month: Last month, yyyymm. Defaults to start_month.
+            metric: "avg_arr_delay_min", "on_time_rate" or "cancel_rate".
+            order: "worst" (most delayed first) or "best".
+            top_n: How many to return, 1 to 30.
+        """
+        return run(lambda: delay_breakdown(by, start_month, end_month, metric, order, top_n))
+
+    return [search_tool, route_tool, delay_tool]
 
 
-def run(call: Callable[[], list[dict]]) -> str:
+def run(call: Callable[[], list[dict] | dict]) -> str:
     try:
         results = call()
     except ValueError as e:
@@ -120,6 +162,8 @@ def run(call: Callable[[], list[dict]]) -> str:
         return f"Error: the data service failed ({type(e).__name__}: {e})"
     if not results:
         return "No results."
+    if isinstance(results, dict) and not (results.get("routes") or results.get("ranking")):
+        return "No results for these airports or months."
     return json.dumps(results, ensure_ascii=False, default=str)
 
 
@@ -133,7 +177,14 @@ def shorten(report: dict) -> dict:
     return report
 
 
-def build_agent(provider: str = "gemini", model: str | None = None, *, llm=None, tools=None):
+def build_agent(
+    provider: str = "gemini",
+    model: str | None = None,
+    *,
+    llm=None,
+    tools=None,
+    system_prompt: str | None = None,
+):
     """A LangGraph agent. Pass llm/tools to use your own (tests use fakes).
 
     For Gemini, lighter models take over when the main one fails (see llm.fallback_llms);
@@ -142,6 +193,10 @@ def build_agent(provider: str = "gemini", model: str | None = None, *, llm=None,
     from langchain.agents.middleware import ModelFallbackMiddleware
 
     middleware = []
+    if system_prompt is None:
+        from app.agent.coverage import load_coverage
+
+        system_prompt = build_system_prompt(load_coverage())
     if llm is None:
         from app.agent.llm import fallback_llms, make_llm
 
@@ -149,7 +204,7 @@ def build_agent(provider: str = "gemini", model: str | None = None, *, llm=None,
         if fallbacks := fallback_llms(provider, model):
             middleware.append(ModelFallbackMiddleware(*fallbacks))
     return create_agent(
-        llm, tools or build_tools(), system_prompt=SYSTEM_PROMPT, middleware=middleware
+        llm, tools or build_tools(), system_prompt=system_prompt, middleware=middleware
     )
 
 
@@ -181,3 +236,20 @@ def ask(agent, question: str, history: Sequence[BaseMessage] = ()) -> Answer:
         model=final.response_metadata.get("model_name", "") if final else "",
         messages=list(result["messages"]),
     )
+
+
+def cited_reports(answer: Answer) -> list[dict]:
+    """Safety reports the answer cites by ACN, from the search results, in order of mention."""
+    found: dict[str, dict] = {}
+    for call in answer.tool_calls:
+        if call.name != "search_safety_reports" or not call.output.startswith("["):
+            continue
+        try:
+            reports = json.loads(call.output)
+        except json.JSONDecodeError:
+            continue
+        for report in reports:
+            if isinstance(report, dict) and report.get("id"):
+                found.setdefault(str(report["id"]), report)
+    order = [m for m in re.findall(r"\b(\d{6,8})\b", answer.text) if m in found]
+    return [found[acn] for acn in dict.fromkeys(order)]

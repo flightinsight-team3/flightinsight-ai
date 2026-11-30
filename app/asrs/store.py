@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 
-from app.settings import setting
+from app.settings import load_dotenv, setting
 
 DATABASE = "flightinsight"
 CONTAINER = "asrs_reports"
@@ -19,6 +19,7 @@ def _database():
     (which then needs the Cosmos DB Built-in Data Contributor role on the account)."""
     from azure.cosmos import CosmosClient
 
+    load_dotenv()  # Streamlit and scripts may open Cosmos before anything else reads .env
     endpoint = setting("COSMOS_NOSQL_ENDPOINT")
     credential = os.getenv("COSMOS_NOSQL_KEY")
     if not credential:
