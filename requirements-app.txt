@@ -1,7 +1,11 @@
-# Laptop app: LangChain agent + Streamlit UI (app/). Install on top of requirements-dev.txt
-# and functions/requirements.txt (azure-cosmos, azure-identity, requests).
+# AI app: LangChain agent + Streamlit UI (app/). Everything app/ needs at run time, so the
+# container image installs only this file. On a laptop, install it together with
+# requirements-dev.txt and functions/requirements.txt.
 langchain>=1.5
 langgraph>=1.2
 langchain-google-genai>=4.5
 langchain-ollama>=1.1
 streamlit>=1.67
+azure-cosmos
+azure-identity
+requests

@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.asrs.embeddings import DIMENSIONS, OllamaEmbedder
+from etl.embeddings import DIMENSIONS, OllamaEmbedder
 from scripts import embed_asrs
 
 

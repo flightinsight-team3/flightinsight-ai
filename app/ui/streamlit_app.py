@@ -19,6 +19,7 @@ import streamlit as st  # noqa: E402
 
 from app.agent.agent import ask, build_agent, build_system_prompt, cited_reports  # noqa: E402
 from app.agent.coverage import load_coverage  # noqa: E402
+from app.agent.health import check_ollama  # noqa: E402
 from app.agent.llm import PROVIDERS, default_model  # noqa: E402
 
 EXAMPLES = [
@@ -39,6 +40,15 @@ st.set_page_config(page_title="FlightInsight AI", page_icon="✈️")
 st.title("✈️ FlightInsight AI")
 routes, asrs = (text.split(" (the data")[0] for text in coverage().values())
 st.caption(f"Route statistics: {routes} · ASRS safety reports: {asrs}")
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def ollama_status():
+    return check_ollama()
+
+
+if not (status := ollama_status()).ok:
+    st.warning(status.message, icon="⚠️")
 
 with st.sidebar:
     provider = st.radio("Model provider", PROVIDERS, format_func=str.capitalize)

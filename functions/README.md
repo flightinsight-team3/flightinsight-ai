@@ -7,6 +7,8 @@ Python Azure Functions app (Flex Consumption). ADF calls these HTTP endpoints in
 | `POST /api/bts/ingest` | `etl/bts.py` | Download, clean, UTC, validate → Data Lake |
 | `POST /api/airports/ingest` | `etl/airports.py` | Same for airport/geography reference data |
 | `POST /api/noaa/ingest` | `etl/noaa.py` | Same for weather |
+| `POST /api/asrs/ingest` | `etl/asrs.py` | Download one month of NASA ASRS reports → `raw/asrs/<yyyymm>/` |
+| `POST /api/asrs/embed` | `etl/asrs.py` | Embed that month's new reports with Ollama → Cosmos `asrs_reports`, one batch per call; repeat until `"done": true` |
 | `POST /api/graph/load` | `etl/graph.py` | `agg_route_monthly` → Gremlin graph |
 | `POST /api/cosmos/sync` | `etl/cosmos_sync.py` | Azure SQL route summaries → Cosmos DB |
 

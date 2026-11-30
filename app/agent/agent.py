@@ -22,7 +22,7 @@ from app.tools.delay_breakdown import get_delay_breakdown
 from app.tools.route_stats import get_city_route_stats
 from app.tools.safety_search import search_safety_reports
 
-NARRATIVE_CHARS = 1200  # per report sent to the LLM; full narratives can be ~12,000 chars
+NARRATIVE_CHARS = 700  # per report sent to the LLM; full narratives can be ~12,000 chars
 RECURSION_LIMIT = 12  # LangGraph steps per question (each tool round trip is 2)
 
 SYSTEM_PROMPT = """\
@@ -47,6 +47,8 @@ The 30 airports, by city: {airports}.
 
 Rules:
 - Use the tools for every number and every report you mention. Never invent statistics.
+- Call each tool once per question with your best arguments, then answer. Call it again only
+  if it returned an error, no results, or the question asks about something it did not cover.
 - Cite safety reports by their ACN, for example "ACN 2087654".
 - Show rates as percentages and delays in minutes.
 - If the tools return no data, say what data is loaded instead of guessing.

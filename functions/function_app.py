@@ -13,7 +13,7 @@ import logging
 
 import azure.functions as func
 
-from etl import airports, bts, cosmos_sync, graph, noaa
+from etl import airports, asrs, bts, cosmos_sync, graph, noaa
 from etl.common import parse_month_key, parse_year
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)
@@ -62,6 +62,17 @@ def airports_ingest(req: func.HttpRequest) -> func.HttpResponse:
 @app.route(route="noaa/ingest", methods=["POST"])
 def noaa_ingest(req: func.HttpRequest) -> func.HttpResponse:
     return _run("noaa_ingest", noaa.ingest_month, req, _month)
+
+
+@app.route(route="asrs/ingest", methods=["POST"])
+def asrs_ingest(req: func.HttpRequest) -> func.HttpResponse:
+    return _run("asrs_ingest", asrs.ingest_month, req, _month)
+
+
+@app.route(route="asrs/embed", methods=["POST"])
+def asrs_embed(req: func.HttpRequest) -> func.HttpResponse:
+    # One batch per call; ADF repeats the call until the response says "done": true.
+    return _run("asrs_embed", asrs.embed_month, req, _month)
 
 
 @app.route(route="graph/load", methods=["POST"])

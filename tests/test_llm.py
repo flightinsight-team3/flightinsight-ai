@@ -29,3 +29,21 @@ def test_default_model_reads_env(monkeypatch):
     assert llm.default_model("ollama") == "qwen2.5:3b"
     with pytest.raises(ValueError, match="provider"):
         llm.default_model("openai")
+
+
+@pytest.mark.parametrize(
+    "level,expected",
+    [
+        ("low", {"thinking_config": {"thinking_level": "low"}}),
+        (" HIGH ", {"thinking_config": {"thinking_level": "high"}}),
+        ("off", {"thinking_budget": 0}),
+        ("default", {}),
+    ],
+)
+def test_thinking_options(level, expected):
+    assert llm.thinking_options(level) == expected
+
+
+def test_unknown_thinking_level_raises():
+    with pytest.raises(ValueError, match="GEMINI_THINKING"):
+        llm.thinking_options("fast")

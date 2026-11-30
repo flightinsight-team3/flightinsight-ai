@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
-from app.asrs import parse
+from etl import asrs_parse as parse
 
 SCHEMA = json.loads(
     (Path(__file__).resolve().parents[1] / "cosmos/schemas/asrs_report.schema.json").read_text()

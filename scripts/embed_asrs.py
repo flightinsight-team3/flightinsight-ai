@@ -21,8 +21,9 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "functions"))
 
-from app.asrs.parse import ParseResult, embedding_text, parse_export  # noqa: E402
+from etl.asrs_parse import ParseResult, embedding_text, parse_export  # noqa: E402
 
 MIN_VECTORS = 1000
 
@@ -40,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
             print("\nFirst document:\n" + preview(documents[0]))
         return 0
 
-    from app.asrs.embeddings import OllamaEmbedder
+    from etl.embeddings import OllamaEmbedder
 
     container = None
     if not args.dry_run:

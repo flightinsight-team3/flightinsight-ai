@@ -6,7 +6,7 @@ then Cosmos returns the most similar reports, optionally filtered by month, airp
 
 from __future__ import annotations
 
-from app.asrs.parse import parse_month
+from etl.asrs_parse import parse_month
 
 DEFAULT_TOP_K = 5
 MAX_TOP_K = 20
@@ -43,7 +43,7 @@ def search_safety_reports(
         raise ValueError("query must not be empty")
     filters = normalize_filters(filters or {})
     if embedder is None:
-        from app.asrs.embeddings import OllamaEmbedder
+        from etl.embeddings import OllamaEmbedder
 
         embedder = OllamaEmbedder()
     if container is None:

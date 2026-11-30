@@ -1,0 +1,9 @@
+# Keep secrets, data and local environments out of Docker build contexts.
+.env
+*.env
+.venv/
+.git/
+data/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/

@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import re
 
-from app.asrs.parse import parse_month
 from app.names import resolve_airports
 from app.tools.stats import Sums
+from etl.asrs_parse import parse_month
 
 AIRPORT = re.compile(r"[A-Z]{3}")
 
