@@ -40,7 +40,7 @@ flowchart TB
 ## Monthly pipeline (one ADF run per month_key)
 
 1. `bts/ingest`, `noaa/ingest` (Functions) — download to `raw/`, clean + UTC + validate to `clean/`
-2. `bts/load`, `noaa/load` (Functions) — delete-and-reload the month in SQL staging
+2. Copy activities (ADF, not Functions) — delete-and-reload the month in SQL staging
 3. Stored Procedure activities — staging → dimensions → facts → `agg_route_monthly`
 4. Copy activity — `vw_route_summary` → Cosmos `route_summaries`
 5. `graph/load` (Function) — yearly route edges → Gremlin
@@ -62,3 +62,5 @@ ASRS embeddings are a one-off batch run from a laptop, not part of the monthly p
 | No local databases or Docker | Everyone works against the same cloud state; the SQL project is validated in CI without a database |
 | SQL Database Project (declarative) instead of migration scripts | The repo always shows each table's current shape; CI catches broken references; data-loss changes are blocked |
 | Cosmos NoSQL throughput hard-capped at 1000 RU/s | Stays inside the free tier |
+| ADF published via GitHub Actions (`deploy-adf.yml`), not ADF Studio's manual Publish button | Same ARM template either way; running it through CI/CD means no `adf_publish` branch to babysit and no dependency on one person having ADF Studio open |
+| One `PL_Master_Monthly` pipeline chaining ingest → load → `cosmos/sync`, triggered manually per month | The data is a historical backfill with no fixed monthly cadence yet; a schedule trigger can be added later once runs are no longer ad hoc |
