@@ -18,12 +18,11 @@ load_dotenv(ENV_FILE)
 def get_gremlin_client():
     # Connect to the existing Cosmos DB Gremlin graph.
 
-    host = os.environ["GREMLIN_HOST"]
-    database = os.environ["GREMLIN_DATABASE"]
-    graph = os.environ["GREMLIN_GRAPH"]
-    key = os.environ["GREMLIN_KEY"]
+    endpoint = os.environ["COSMOS_GREMLIN_ENDPOINT"]
+    database = os.environ["COSMOS_GREMLIN_DATABASE"]
+    graph = os.environ["COSMOS_GREMLIN_GRAPH"]
+    key = os.environ["COSMOS_GREMLIN_KEY"]
 
-    endpoint = f"wss://{host}:443/"
     username = f"/dbs/{database}/colls/{graph}"
 
     return client.Client(
@@ -73,7 +72,7 @@ def find_alternative_routes(origin, dest, year=2024):
             .by(outV().id())
             .by(inV().id())
             .by(values('flights'))
-            .by(values('on_time_rate'))
+            .by(values('on_time_rate').fold())
         """
 
         edges = gremlin_client.submit(
@@ -88,10 +87,13 @@ def find_alternative_routes(origin, dest, year=2024):
             source = str(edge["origin"]).upper()
             target = str(edge["dest"]).upper()
 
+            rates = edge.get("on_time_rate", [])
+            on_time_rate = rates[0] if rates else None
+
             outgoing.setdefault(source, []).append({
                 "dest": target,
                 "flights": edge.get("flights"),
-                "on_time_rate": edge.get("on_time_rate"),
+                "on_time_rate": on_time_rate,
             })
 
         alternatives = []

@@ -12,22 +12,21 @@ See cosmos/graph-model.md.
 
 import logging
 import math
-import os
 
 from gremlin_python.driver import client, serializer
 
-from etl.cosmos_sync import get_sql_connection
+from etl.common import setting, sql_connection
 
 
 def get_gremlin_client():
     # Connect to the existing Cosmos DB Gremlin graph.
-    host = os.environ["GREMLIN_HOST"]
-    database = os.environ["GREMLIN_DATABASE"]
-    graph = os.environ["GREMLIN_GRAPH"]
-    key = os.environ["GREMLIN_KEY"]
+    endpoint = setting("COSMOS_GREMLIN_ENDPOINT")
+    database = setting("COSMOS_GREMLIN_DATABASE")
+    graph = setting("COSMOS_GREMLIN_GRAPH")
+    key = setting("COSMOS_GREMLIN_KEY")
 
     return client.Client(
-        f"wss://{host}:443/",
+        endpoint,
         "g",
         username=f"/dbs/{database}/colls/{graph}",
         password=key,
@@ -357,6 +356,11 @@ def edge_is_unchanged(edge: dict, existing: dict) -> bool:
         }:
             continue
 
+        if expected is None:
+            if properties.get(key) is not None:
+                return False
+            continue
+
         if key not in properties:
             return False
 
@@ -380,7 +384,7 @@ def edge_is_unchanged(edge: dict, existing: dict) -> bool:
     return True
 
 
-def load_route_edges(year: int) -> dict:
+def load_route_edges(year: int, database: str = "prod") -> dict:
     # Synchronize annual graph data from Azure SQL.
     year = int(year)
 
@@ -388,7 +392,7 @@ def load_route_edges(year: int) -> dict:
         raise ValueError("Invalid year")
 
     # Read all required data from Azure SQL.
-    connection = get_sql_connection()
+    connection = sql_connection(database)
 
     try:
         airport_rows = fetch_airports(connection)
@@ -423,6 +427,49 @@ def load_route_edges(year: int) -> dict:
         operates_at_edges,
     ]):
         raise ValueError("Missing graph data; refusing to sync.")
+
+    # Reuse airport partition keys from SQL.
+    airport_partitions = {
+        vertex["id"]: vertex["pk"]
+        for vertex in airport_vertices
+    }
+
+    if len(airport_partitions) != len(airport_vertices):
+        raise ValueError("Duplicate airport IDs; refusing to sync.")
+
+    # Validate airline IDs before synchronization.
+    airline_ids = {
+        vertex["id"] for vertex in airline_vertices
+    }
+
+    if len(airline_ids) != len(airline_vertices):
+        raise ValueError("Duplicate airline IDs; refusing to sync.")
+
+    # Validate edge endpoints before any Gremlin writes.
+    for edge in route_edges:
+        for airport_id in (edge["outV"], edge["inV"]):
+            if airport_id not in airport_partitions:
+                raise ValueError(
+                    f"Missing airport {airport_id} for edge {edge['id']}"
+                )
+
+    for edge in operates_at_edges:
+        if edge["airport_id"] not in airport_partitions:
+            raise ValueError(
+                f"Missing airport for edge {edge['id']}"
+            )
+
+        if edge["airline_id"] not in airline_ids:
+            raise ValueError(
+                f"Missing airline for edge {edge['id']}"
+            )
+
+    # Validate unique edge IDs before synchronization.
+    for edges in (route_edges, operates_at_edges):
+        edge_ids = [edge["id"] for edge in edges]
+
+        if len(edge_ids) != len(set(edge_ids)):
+            raise ValueError("Duplicate edge IDs; refusing to sync.")
 
     # Track synchronization results.
     results = {
@@ -467,7 +514,12 @@ def load_route_edges(year: int) -> dict:
             if existing is not None and edge_is_unchanged(edge, existing):
                 status = "skipped"
             else:
-                status = upsert_route_edge(gremlin_client, edge)
+                status = upsert_route_edge(
+                    gremlin_client,
+                    edge,
+                    existing,
+                    airport_partitions,
+                )
 
             results["route_edges"][status] += 1
 
@@ -483,7 +535,12 @@ def load_route_edges(year: int) -> dict:
             if existing is not None and edge_is_unchanged(edge, existing):
                 status = "skipped"
             else:
-                status = upsert_operates_at_edge(gremlin_client, edge)
+                status = upsert_operates_at_edge(
+                    gremlin_client,
+                    edge,
+                    existing,
+                    airport_partitions,
+                )
 
             results["operates_at_edges"][status] += 1
 
@@ -499,6 +556,7 @@ def load_route_edges(year: int) -> dict:
         "year": year,
         **results,
     }
+
 
 def upsert_airport_vertex(gremlin_client, vertex: dict) -> str:
     # Create an airport vertex if absent; otherwise skip it.
@@ -522,92 +580,110 @@ def upsert_airport_vertex(gremlin_client, vertex: dict) -> str:
         g.addV('airport')
          .property('id', airport_id)
          .property('pk', partition_key)
-         .property('airport_name', airport_name)
-         .property('city', city)
          .property('state_code', state_code)
-         .property('hub_type', hub_type)
          .property('is_top30', is_top30)
     """
 
-    gremlin_client.submit(
-        query,
-        bindings={
-            "airport_id": airport_id,
-            "partition_key": partition_key,
-            "airport_name": vertex["airport_name"],
-            "city": vertex["city"],
-            "state_code": vertex["state_code"],
-            "hub_type": vertex["hub_type"],
-            "is_top30": vertex["is_top30"],
-        },
+    bindings = {
+        "airport_id": airport_id,
+        "partition_key": partition_key,
+        "state_code": vertex["state_code"],
+        "is_top30": vertex["is_top30"],
+    }
+
+    # Only write non-null optional airport properties.
+    for key in ("airport_name", "city", "hub_type"):
+        if vertex[key] is not None:
+            query += f".property('{key}', {key})"
+            bindings[key] = vertex[key]
+
+    written = gremlin_client.submit(
+        query, bindings=bindings
     ).all().result()
+
+    if len(written) != 1:
+        raise RuntimeError(
+            f"Expected one created airport vertex for {vertex['id']}, "
+            f"got {len(written)}"
+        )
 
     return "created"
 
 
-def upsert_route_edge(gremlin_client, edge: dict) -> str:
-    # Create a route edge if absent; otherwise skip it.
+def upsert_route_edge(
+    gremlin_client,
+    edge: dict,
+    existing: dict | None,
+    airport_partitions: dict,
+) -> str:
+    # Create or update one annual route edge.
 
     edge_id = edge["id"]
 
-    # Check whether this route edge already exists.
-    existing = gremlin_client.submit(
-        "g.E().has('id', edge_id).count()",
-        bindings={"edge_id": edge_id},
-    ).all().result()[0]
-
-
-    if existing > 1:
-        raise ValueError(f"Duplicate route edge ID: {edge_id}")
-
-    if existing == 1:
+    if existing is not None:
         query = """
             g.E().has('id', edge_id)
              .property('flights', flights)
              .property('completed_flights', completed_flights)
              .property('on_time_flights', on_time_flights)
-             .property('on_time_rate', on_time_rate)
-             .property('avg_arr_delay_min', avg_arr_delay_min)
-             .property('cancel_rate', cancel_rate)
-             .property('distance_mi', distance_mi)
              .property('first_date_key', first_date_key)
              .property('last_date_key', last_date_key)
         """
 
-        gremlin_client.submit(
-            query,
-            bindings={
-                "edge_id": edge_id,
-                "flights": edge["flights"],
-                "completed_flights": edge["completed_flights"],
-                "on_time_flights": edge["on_time_flights"],
-                "on_time_rate": edge["on_time_rate"],
-                "avg_arr_delay_min": edge["avg_arr_delay_min"],
-                "cancel_rate": edge["cancel_rate"],
-                "distance_mi": edge["distance_mi"],
-                "first_date_key": edge["first_date_key"],
-                "last_date_key": edge["last_date_key"],
-            },
+        bindings = {
+            "edge_id": edge_id,
+            "flights": edge["flights"],
+            "completed_flights": edge["completed_flights"],
+            "on_time_flights": edge["on_time_flights"],
+            "first_date_key": edge["first_date_key"],
+            "last_date_key": edge["last_date_key"],
+        }
+
+        # Update non-null properties and collect stale properties.
+        stale_properties = []
+
+        for key in (
+            "on_time_rate",
+            "avg_arr_delay_min",
+            "cancel_rate",
+            "distance_mi",
+        ):
+            if edge[key] is not None:
+                query += f".property('{key}', {key})"
+                bindings[key] = edge[key]
+            elif key in existing.get("properties", {}):
+                stale_properties.append(key)
+
+        written = gremlin_client.submit(
+            query, bindings=bindings
         ).all().result()
+
+        if len(written) != 1:
+            raise RuntimeError(
+                f"Expected one updated route edge for {edge_id}, "
+                f"got {len(written)}"
+            )
+
+        # Remove stale optional properties.
+        for key in stale_properties:
+            gremlin_client.submit(
+                "g.E().hasLabel('route').has('id', edge_id)"
+                f".properties('{key}').drop()",
+                bindings={"edge_id": edge_id},
+            ).all().result()
 
         return "updated"
 
-    # Resolve each airport's partition key before creating the edge.
+    # Reuse airport partition keys from SQL.
     partition_keys = {}
 
     for airport_id in (edge["outV"], edge["inV"]):
-        matches = gremlin_client.submit(
-            "g.V().has('airport', 'id', airport_id).values('pk')",
-            bindings={"airport_id": airport_id},
-        ).all().result()
-
-        if len(matches) != 1:
+        if airport_id not in airport_partitions:
             raise ValueError(
-                f"Expected one partition key for {airport_id}, "
-                f"got {len(matches)}"
+                f"Missing partition key for airport {airport_id}"
             )
 
-        partition_keys[airport_id] = matches[0]
+        partition_keys[airport_id] = airport_partitions[airport_id]
 
     query = """
         g.V().has('airport', 'id', origin)
@@ -623,10 +699,6 @@ def upsert_route_edge(gremlin_client, edge: dict) -> str:
          .property('flights', flights)
          .property('completed_flights', completed_flights)
          .property('on_time_flights', on_time_flights)
-         .property('on_time_rate', on_time_rate)
-         .property('avg_arr_delay_min', avg_arr_delay_min)
-         .property('cancel_rate', cancel_rate)
-         .property('distance_mi', distance_mi)
          .property('first_date_key', first_date_key)
          .property('last_date_key', last_date_key)
     """
@@ -642,15 +714,31 @@ def upsert_route_edge(gremlin_client, edge: dict) -> str:
         "flights": edge["flights"],
         "completed_flights": edge["completed_flights"],
         "on_time_flights": edge["on_time_flights"],
-        "on_time_rate": edge["on_time_rate"],
-        "avg_arr_delay_min": edge["avg_arr_delay_min"],
-        "cancel_rate": edge["cancel_rate"],
-        "distance_mi": edge["distance_mi"],
         "first_date_key": edge["first_date_key"],
         "last_date_key": edge["last_date_key"],
     }
 
-    gremlin_client.submit(query, bindings=bindings).all().result()
+    # Only write non-null optional route properties.
+    for key in (
+        "on_time_rate",
+        "avg_arr_delay_min",
+        "cancel_rate",
+        "distance_mi",
+    ):
+        if edge[key] is not None:
+            query += f".property('{key}', {key})"
+            bindings[key] = edge[key]
+
+
+    written = gremlin_client.submit(
+        query, bindings=bindings
+    ).all().result()
+
+    if len(written) != 1:
+        raise RuntimeError(
+            f"Expected one created route edge for {edge_id}, "
+            f"got {len(written)}"
+        )
 
     return "created"
 
@@ -680,17 +768,27 @@ def upsert_airline_vertex(gremlin_client, vertex: dict) -> str:
         g.addV('airline')
          .property('id', airline_id)
          .property('pk', partition_key)
-         .property('airline_name', airline_name)
     """
 
-    gremlin_client.submit(
-        query,
-        bindings={
-            "airline_id": airline_id,
-            "partition_key": partition_key,
-            "airline_name": vertex["airline_name"],
-        },
+    bindings = {
+        "airline_id": airline_id,
+        "partition_key": partition_key,
+    }
+
+    # Only write non-null optional airline properties.
+    if vertex["airline_name"] is not None:
+        query += ".property('airline_name', airline_name)"
+        bindings["airline_name"] = vertex["airline_name"]
+
+    written = gremlin_client.submit(
+        query, bindings=bindings
     ).all().result()
+
+    if len(written) != 1:
+        raise RuntimeError(
+            f"Expected one created airline vertex for {vertex['id']}, "
+            f"got {len(written)}"
+        )
 
     return "created"
 
@@ -724,24 +822,20 @@ def build_operates_at_edge(row: dict, year: int) -> dict:
     }
 
 
-def upsert_operates_at_edge(gremlin_client, edge: dict) -> str:
+def upsert_operates_at_edge(
+    gremlin_client,
+    edge: dict,
+    existing: dict | None,
+    airport_partitions: dict,
+) -> str:
     # Create or update one annual airline-to-airport edge.
 
     edge_id = edge["id"]
     airline_id = edge["airline_id"]
     airport_id = edge["airport_id"]
 
-    # Check whether this edge already exists.
-    existing = gremlin_client.submit(
-        "g.E().has('id', edge_id).count()",
-        bindings={"edge_id": edge_id},
-    ).all().result()[0]
-
-    if existing > 1:
-        raise ValueError(f"Duplicate operates_at edge ID: {edge_id}")
-
     # If the edge exists, refresh its annual statistics.
-    if existing == 1:
+    if existing is not None:
         query = """
             g.E().has('id', edge_id)
              .property('flights', flights)
@@ -749,7 +843,7 @@ def upsert_operates_at_edge(gremlin_client, edge: dict) -> str:
              .property('year', year)
         """
 
-        gremlin_client.submit(
+        written = gremlin_client.submit(
             query,
             bindings={
                 "edge_id": edge_id,
@@ -759,24 +853,21 @@ def upsert_operates_at_edge(gremlin_client, edge: dict) -> str:
             },
         ).all().result()
 
+        if len(written) != 1:
+            raise RuntimeError(
+                f"Expected one updated operates_at edge for {edge_id}, "
+                f"got {len(written)}"
+            )
+
         return "updated"
 
-    # Find the airport's partition key.
-    airport_partitions = gremlin_client.submit(
-        """
-        g.V().has('airport', 'id', airport_id)
-         .values('pk')
-        """,
-        bindings={"airport_id": airport_id},
-    ).all().result()
-
-    if len(airport_partitions) != 1:
+    # Reuse the airport partition key from SQL.
+    if airport_id not in airport_partitions:
         raise ValueError(
-            f"Expected one airport vertex for {airport_id}, "
-            f"found {len(airport_partitions)}"
+            f"Missing partition key for airport {airport_id}"
         )
 
-    airport_pk = airport_partitions[0]
+    airport_pk = airport_partitions[airport_id]
 
     # Create an edge from the airline to the airport.
     query = """
@@ -793,7 +884,7 @@ def upsert_operates_at_edge(gremlin_client, edge: dict) -> str:
          .property('year', year)
     """
 
-    gremlin_client.submit(
+    written = gremlin_client.submit(
         query,
         bindings={
             "airline_id": airline_id,
@@ -805,5 +896,11 @@ def upsert_operates_at_edge(gremlin_client, edge: dict) -> str:
             "year": edge["year"],
         },
     ).all().result()
+
+    if len(written) != 1:
+        raise RuntimeError(
+            f"Expected one created operates_at edge for {edge_id}, "
+            f"got {len(written)}"
+        )
 
     return "created"
