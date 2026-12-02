@@ -24,9 +24,13 @@ from app.tools.flight_lookup import lookup_flight
 from app.tools.route_network import query_route_network
 from app.tools.route_stats import get_city_route_stats
 from app.tools.safety_search import search_safety_reports
+from app.tools.weather_impact import get_weather_impact
 
 NARRATIVE_CHARS = 700  # per report sent to the LLM; full narratives can be ~12,000 chars
 RECURSION_LIMIT = 12  # LangGraph steps per question (each tool round trip is 2)
+# A dict result with none of these filled means "nothing found".
+DATA_KEYS = ("routes", "ranking", "hubs", "destinations", "direct", "one_stop", "legs",
+             "conditions")  # fmt: skip
 
 SYSTEM_PROMPT = """\
 You are FlightInsight AI. You answer questions about US flight delays and aviation safety
@@ -36,7 +40,7 @@ using tools. Data currently loaded:
   Delay causes and best departure hours: {route_details}.
 - NASA ASRS voluntary safety reports: {asrs}.
 - Route network graph (nonstop routes, hubs, connections): {network}.
-- Single-flight lookup (BTS flight records in Azure SQL): {flights}.
+- Flight-level BTS records in Azure SQL (single flights, weather impact): {flights}.
 
 Tools:
 - get_route_delay_stats: one route between two airports or cities, per month and per airline.
@@ -66,6 +70,8 @@ Rules:
   if it returned an error, no results, or the question asks about something it did not cover.
 - Cite safety reports by their ACN, for example "ACN 2087654".
 - Show rates as percentages and delays in minutes.
+- Write for travellers: never show tool or field names (such as best_departure_hours) or raw
+  weather codes (say "light snow", not "-SN"); name airlines and airports, not only codes.
 - If the tools return no data, say what data is loaded instead of guessing.
 - ASRS reports are voluntary and not a statistical sample: describe themes and examples,
   do not claim that they explain or cause the delay numbers.
@@ -105,10 +111,14 @@ FLIGHT_TOOL = """\
   2024-01-15: status, delays, delay causes and the weather at both airports. One result per
   leg. Times are UTC except scheduled_departure_local. BTS records delay causes only for
   arrivals 15+ minutes late. Flights between the 30 busiest airports only. If no leg is found,
-  say the flight is not in the loaded data for that date."""
+  say the flight is not in the loaded data for that date.
+- get_weather_impact: delays, on-time rate and cancellations by weather at the departure
+  airport (snow, thunderstorm, fog / low visibility, rain, high wind, clear), each compared
+  with clear weather, for all 30 airports together. Use it for "how much do snowy days add"."""
 NO_FLIGHT_TOOL = """\
-- There is no flight lookup tool yet. For questions about one specific flight (e.g. "was AA 100
-  late on January 15"), say this feature is not available yet; route statistics may help."""
+- There are no flight lookup or weather tools yet. For questions about one specific flight
+  (e.g. "was AA 100 late on January 15") or about delays in snow, storms or fog, say this
+  feature is not available yet; route statistics may help."""
 
 
 def flights_ready(coverage: dict[str, str]) -> bool:
@@ -139,6 +149,7 @@ def build_tools(
     delay_breakdown: Callable[..., dict] = get_delay_breakdown,
     route_network: Callable[..., dict] | None = None,
     flight_lookup: Callable[..., dict] | None = None,
+    weather_impact: Callable[..., dict] | None = None,
 ) -> list[BaseTool]:
     """The agent's tools. Errors are returned as text so the LLM can fix its arguments."""
 
@@ -221,6 +232,20 @@ def build_tools(
             return run(lambda: flight_lookup(airline, flight_number, flight_date))
 
         tools.append(flight_tool)
+
+    if weather_impact is not None:
+
+        @tool("get_weather_impact", parse_docstring=True)
+        def weather_tool(start_month: int, end_month: int | None = None) -> str:
+            """Delays and cancellations by weather at the departure airport, vs clear weather.
+
+            Args:
+                start_month: First month, yyyymm, e.g. 202401.
+                end_month: Last month, yyyymm. Defaults to start_month.
+            """
+            return run(lambda: weather_impact(start_month, end_month))
+
+        tools.append(weather_tool)
     if route_network is None:
         return tools
 
@@ -250,8 +275,7 @@ def run(call: Callable[[], list[dict] | dict]) -> str:
         return f"Error: the data service failed ({type(e).__name__}: {e})"
     if not results:
         return "No results."
-    data_keys = ("routes", "ranking", "hubs", "destinations", "direct", "one_stop", "legs")
-    if isinstance(results, dict) and not any(results.get(k) for k in data_keys):
+    if isinstance(results, dict) and not any(results.get(k) for k in DATA_KEYS):
         return "No results for these airports, flights or dates."
     return json.dumps(results, ensure_ascii=False, default=str)
 
@@ -294,8 +318,12 @@ def build_agent(
         system_prompt = system_prompt or build_system_prompt(coverage)
         if tools is None:
             network = query_route_network if network_ready(coverage) else None
-            flights = lookup_flight if flights_ready(coverage) else None
-            tools = build_tools(route_network=network, flight_lookup=flights)
+            sql_ready = flights_ready(coverage)
+            tools = build_tools(
+                route_network=network,
+                flight_lookup=lookup_flight if sql_ready else None,
+                weather_impact=get_weather_impact if sql_ready else None,
+            )
     if llm is None:
         from app.agent.llm import fallback_llms, make_llm
 

@@ -37,6 +37,7 @@ answer.text, answer.tool_calls, answer.seconds
 | `get_delay_breakdown(by, start_month, end_month, metric, order, top_n)` | `tools/delay_breakdown.py` | Cosmos `route_summaries` | Done. Ranks airlines or airports, flight-weighted |
 | `query_route_network(kind, origin, dest, top_n)` | `tools/route_network.py` | Cosmos Gremlin `route_network` | Done: nonstop destinations, hubs, one-stop connections. Included in the agent only when the graph is reachable and has data (needs `COSMOS_GREMLIN_ENDPOINT` and `COSMOS_GREMLIN_KEY`) |
 | `lookup_flight(airline, flight_number, flight_date)` | `tools/flight_lookup.py` | Azure SQL `dbo.fn_flight_status` | Done, tested with a fake database. Included in the agent only when `SQL_SERVER` is set (see below) |
+| `get_weather_impact(start_month, end_month)` | `tools/weather_impact.py` | Azure SQL `dbo.vw_weather_impact` | Done, tested with a fake database. Same switch as `lookup_flight` |
 
 `names.py` lists the 30 airports (with cities) and airline names. `agent/coverage.py` reads the
 loaded months from Cosmos when the agent starts, so the prompt always names the right months.
@@ -46,8 +47,9 @@ CSV parsing (`parse.py`), Ollama embeddings (`embeddings.py`) and the Cosmos con
 
 ## Flight lookup (Azure SQL)
 
-`lookup_flight` calls `dbo.fn_flight_status`. It signs in with your `az login` account (in Azure:
-the app's managed identity), so no password is stored. Setup on a Mac:
+`lookup_flight` calls `dbo.fn_flight_status` and `get_weather_impact` reads
+`dbo.vw_weather_impact`. Both connect through `app/sql.py`, which signs in with your `az login`
+account (in Azure: the app's managed identity), so no password is stored. Setup on a Mac:
 
 ```bash
 brew tap microsoft/mssql-release https://github.com/Microsoft/homebrew-mssql-release

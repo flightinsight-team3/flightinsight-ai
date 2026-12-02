@@ -109,6 +109,7 @@ def test_system_prompt_says_when_route_details_are_loaded():
     prompt = build_system_prompt(coverage)
     assert "Delay causes and best departure hours: loaded." in prompt
     assert "listed in clock order, not ranked" in prompt
+    assert "never show tool or field names" in prompt
 
 
 def test_cited_reports_follow_the_answer_order():
@@ -219,16 +220,31 @@ def test_prompt_and_tools_follow_the_flight_status(monkeypatch):
     ready = {**base, "flights": "available (the first lookup can take a minute)"}
     off = {**base, "flights": "not configured"}
     assert "- lookup_flight:" in build_system_prompt(ready)
-    assert "no flight lookup tool yet" in build_system_prompt(off)
+    assert "- get_weather_impact:" in build_system_prompt(ready)
+    assert "no flight lookup or weather tools yet" in build_system_prompt(off)
 
     seen = []
     real_build_tools = agent_module.build_tools
 
     def recording_build_tools(**kwargs):
-        seen.append(kwargs.get("flight_lookup"))
+        seen.append((kwargs.get("flight_lookup"), kwargs.get("weather_impact")))
         return real_build_tools(**kwargs)
 
     monkeypatch.setattr(agent_module, "build_tools", recording_build_tools)
     for coverage in (off, ready):
         build_agent(llm=ScriptedModel(messages=iter([AIMessage("ok")])), coverage=coverage)
-    assert seen == [None, agent_module.lookup_flight]
+    assert seen == [(None, None), (agent_module.lookup_flight, agent_module.get_weather_impact)]
+
+
+def test_weather_tool_only_when_given():
+    tools, _ = tools_with()
+    assert "get_weather_impact" not in tools
+    calls = []
+
+    def fake_weather(start, end):
+        calls.append((start, end))
+        return {"conditions": [{"condition": "Snow"}]}
+
+    with_weather = {t.name: t for t in build_tools(weather_impact=fake_weather)}
+    out = json.loads(with_weather["get_weather_impact"].invoke({"start_month": 202401}))
+    assert calls == [(202401, None)] and out["conditions"][0]["condition"] == "Snow"

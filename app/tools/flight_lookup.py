@@ -9,10 +9,10 @@ is easy to read. Times are UTC except the scheduled local departure time.
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, time
-from decimal import Decimal
+from datetime import date, datetime
 
 from app.names import AIRLINES
+from app.sql import fetch_rows
 
 # Optional carrier prefix (a carrier code has a letter: AA, B6, 9E), then the number.
 FLIGHT = re.compile(r"(?:([A-Z][A-Z0-9]|[0-9][A-Z])\s*)?(\d{1,4})")
@@ -43,17 +43,7 @@ def lookup_flight(
     carrier = airline_code(airline)
     number = flight(flight_number, carrier)
     day = parse_date(flight_date)
-    if connect is None:
-        from app.sql import connect
-
-    connection = connect()
-    try:
-        cursor = connection.cursor()
-        cursor.execute(QUERY, carrier, number, day)
-        columns = [column[0] for column in cursor.description]
-        rows = [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
-    finally:
-        connection.close()
+    rows = fetch_rows(QUERY, carrier, number, day, opener=connect)
     return {
         "airline": carrier,
         "airline_name": AIRLINES.get(carrier, carrier),
@@ -65,7 +55,6 @@ def lookup_flight(
 
 def leg(row: dict) -> dict:
     """One fn_flight_status row, grouped for the LLM."""
-    row = {key: _plain(value) for key, value in row.items()}
     causes = {name: row[col] for col, name in CAUSE_COLUMNS.items() if row.get(col) is not None}
     result = {
         "origin": row.get("origin"),
@@ -128,12 +117,3 @@ def parse_date(value: str | date) -> date:
         return date.fromisoformat(str(value).strip())
     except ValueError:
         raise ValueError(f"date must be yyyy-mm-dd, e.g. 2024-01-15, got {value!r}") from None
-
-
-def _plain(value):
-    """SQL types -> JSON-friendly values."""
-    if isinstance(value, Decimal):
-        return float(value)
-    if isinstance(value, (datetime, date, time)):
-        return value.isoformat()
-    return value
