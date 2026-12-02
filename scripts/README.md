@@ -7,6 +7,7 @@ One-off or manual scripts that are not part of the scheduled pipeline.
 | `download_asrs.py` | Download ASRS reports for a range of months as CSV |
 | `embed_asrs.py` | Embed ASRS reports with local Ollama and upsert into Cosmos `asrs_reports` |
 | `compare_llms.py` | Ask Gemini and the local Ollama model the same questions; write a comparison table |
+| `check_accuracy.py` | Ask the agent 10 questions and compare the answers with values computed from Cosmos; writes `data/accuracy_check.md` |
 
 Read settings from `.env` (see `.env.example`). Never hard-code keys.
 

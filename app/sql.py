@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import os
 import struct
+from datetime import date, datetime, time
+from decimal import Decimal
 
 DRIVER = "ODBC Driver 18 for SQL Server"
 DEFAULT_DATABASE = "flightinsight"
@@ -77,3 +79,28 @@ def connect(settings: dict | None = None):
         attrs_before={SQL_COPT_SS_ACCESS_TOKEN: access_token()},
         timeout=LOGIN_TIMEOUT,
     )
+
+
+def fetch_rows(query: str, *params, opener=None) -> list[dict]:
+    """Run one parameterized query on a new connection; rows as dicts of JSON-friendly values.
+    opener: returns a connection (default connect(); tests pass a fake)."""
+    connection = (opener or connect)()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(query, *params)
+        columns = [column[0] for column in cursor.description]
+        return [
+            {name: plain(value) for name, value in zip(columns, row, strict=True)}
+            for row in cursor.fetchall()
+        ]
+    finally:
+        connection.close()
+
+
+def plain(value):
+    """SQL types -> JSON-friendly values."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    return value

@@ -1,0 +1,215 @@
+"""Accuracy check: ask the agent 10 questions and compare its numbers with answers computed
+straight from the Cosmos documents (separate, simple arithmetic, not the agent's tools).
+
+    python scripts/check_accuracy.py                       # default Gemini model
+    python scripts/check_accuracy.py --provider ollama
+    python scripts/check_accuracy.py --out data/accuracy_check.md
+
+A question passes when every expected number (or name) appears in the answer; numbers may be
+rounded to one decimal. Uses real Cosmos data, Ollama (for the safety search) and LLM quota.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "functions"))
+
+NEW_YORK = ("EWR", "JFK", "LGA")
+MIN_FLIGHTS = 100  # same minimum as get_delay_breakdown
+RETRY_SECONDS = 20  # Gemini sometimes returns 503 (high demand) for a while
+
+
+@dataclass
+class Check:
+    question: str
+    expected: list[str]  # what the question asks: numbers ("79.56") or names ("Envoy");
+    # "MIA|Miami" accepts either spelling
+    follow_up: bool = False  # asked right after the previous question, in the same chat
+    needs_citation: bool = False
+    note: str = ""
+    answer: str = ""
+    seconds: float = 0.0
+    missing: list[str] = field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        return not self.missing
+
+
+# ── ground truth from Cosmos ─────────────────────────────────────────────────────────────
+
+
+def weighted(items: list[dict]) -> dict:
+    """Flights, on-time %, average arrival delay and cancel % of several stats blocks."""
+    flights = sum(i["flights"] for i in items)
+    completed = sum(i["completed_flights"] for i in items)
+    on_time = sum(i["on_time_rate"] * i["completed_flights"] for i in items
+                  if i["on_time_rate"] is not None)  # fmt: skip
+    delay = sum(i["avg_arr_delay_min"] * i["completed_flights"] for i in items
+                if i["avg_arr_delay_min"] is not None)  # fmt: skip
+    return {
+        "flights": flights,
+        "on_time_pct": round(on_time / completed * 100, 2),
+        "delay_min": round(delay / completed, 1),
+        "cancel_pct": round(sum(i.get("cancelled", 0) for i in items) / flights * 100, 2),
+    }
+
+
+def rank(docs: list[dict], month: int, by: str) -> list[tuple[str, dict]]:
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for doc in docs:
+        if doc["month_key"] != month:
+            continue
+        if by == "airline":
+            for row in doc["by_airline"]:
+                groups[row["carrier_code"]].append(row)
+        else:
+            groups[doc[by]].append(doc["totals"])
+    rows = [(key, weighted(items)) for key, items in groups.items()]
+    return [(key, stats) for key, stats in rows if stats["flights"] >= MIN_FLIGHTS]
+
+
+def build_checks(docs: list[dict]) -> list[Check]:
+    from app.names import AIRPORTS, airline_name
+
+    def route(origins, dests, month):
+        return weighted([d["totals"] for d in docs if d["origin"] in origins
+                         and d["dest"] in dests and d["month_key"] == month])  # fmt: skip
+
+    sea_jan, sea_feb = route(["SEA"], NEW_YORK, 202401), route(["SEA"], NEW_YORK, 202402)
+    atl_jan = route(["ATL"], ["ORD"], 202401)
+    atl_ord = next(d for d in docs if d["id"] == "ATL-ORD-202401")
+    best_atl = max(atl_ord["by_airline"], key=lambda r: r["on_time_rate"] or 0)
+    worst_airline, wa = max(rank(docs, 202401, "airline"), key=lambda r: r[1]["delay_min"])
+    worst_origin, wo = max(rank(docs, 202402, "origin"), key=lambda r: r[1]["delay_min"])
+    best_origin, bo = max(rank(docs, 202402, "origin"), key=lambda r: r[1]["on_time_pct"])
+    cancel_airline, ca = max(rank(docs, 202401, "airline"), key=lambda r: r[1]["cancel_pct"])
+    worst_dest, wd = max(rank(docs, 202401, "dest"), key=lambda r: r[1]["delay_min"])
+
+    def airport(code: str) -> str:
+        city, name = AIRPORTS[code]
+        return f"{code}|{city}|{name}"
+
+    def first_word(code: str) -> str:
+        return airline_name(code).split()[0]
+
+    return [
+        Check("How on time were Seattle to New York flights in January 2024?",
+              [f"{sea_jan['on_time_pct']}"], note="City name → EWR, JFK, LGA; combined total"),
+        Check("What about February?", [f"{sea_feb['on_time_pct']}"], follow_up=True,
+              note="Follow-up keeps the route"),
+        Check("How on time was ATL to ORD in January 2024?",
+              [f"{atl_jan['on_time_pct']}"]),
+        Check("Which airline had the best on-time rate from ATL to ORD in January 2024?",
+              [first_word(best_atl["carrier_code"]),
+               f"{round(best_atl['on_time_rate'] * 100, 2)}"]),
+        Check("Which airline had the longest average arrival delays in January 2024?",
+              [first_word(worst_airline), f"{wa['delay_min']}"]),
+        Check("Which airline cancelled the largest share of its flights in January 2024?",
+              [first_word(cancel_airline), f"{ca['cancel_pct']}"]),
+        Check("Which departure airport was the worst for delays in February 2024?",
+              [airport(worst_origin), f"{wo['delay_min']}"]),
+        Check("Which departure airport had the best on-time rate in February 2024?",
+              [airport(best_origin), f"{bo['on_time_pct']}"]),
+        Check("Which arrival airport had the longest average arrival delays in January 2024?",
+              [airport(worst_dest), f"{wd['delay_min']}"]),
+        Check("What risks do pilots report when flights are delayed?", [], needs_citation=True,
+              note="Must cite at least one ASRS report from the search results"),
+    ]  # fmt: skip
+
+
+# ── comparing ────────────────────────────────────────────────────────────────────────────
+
+
+def found(expected: str, text: str) -> bool:
+    """The value appears in the text, also when rounded to one decimal (79.56 → 79.6)."""
+    if "|" in expected:
+        return any(found(option, text) for option in expected.split("|"))
+    if not re.fullmatch(r"-?\d+(\.\d+)?", expected):
+        return expected.casefold() in text.casefold()
+    value = float(expected)
+    numbers = {float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", text.replace(",", ""))}
+    return any(abs(n - value) < 1e-9 or abs(n - round(value, 1)) < 1e-9 for n in numbers)
+
+
+def run(checks: list[Check], agent) -> None:
+    from app.agent.agent import ask, cited_reports
+
+    history = []
+    for check in checks:
+        answer = None
+        for attempt in (1, 2):
+            try:
+                answer = ask(agent, check.question, history if check.follow_up else [])
+                break
+            except Exception as e:  # LLM overloaded: wait once, then record the failure
+                print(f"  attempt {attempt} failed: {type(e).__name__}: {str(e)[:80]}")
+                if attempt == 1:
+                    time.sleep(RETRY_SECONDS)
+        if answer is None:
+            check.missing = ["an answer (the LLM failed twice)"]
+            print(f"  ---  FAIL (no answer)  {check.question}")
+            continue
+        history = answer.messages
+        check.answer, check.seconds = answer.text, answer.seconds
+        check.missing = [e for e in check.expected if not found(e, answer.text)]
+        if check.needs_citation and not cited_reports(answer):
+            check.missing.append("an ASRS citation")
+        mark = "pass" if check.passed else f"FAIL (missing {', '.join(check.missing)})"
+        print(f"{check.seconds:5.1f}s  {mark}  {check.question}")
+
+
+def report(checks: list[Check], model: str) -> str:
+    passed = sum(c.passed for c in checks)
+    lines = [
+        "# Accuracy check",
+        "",
+        f"Model: `{model}`. Expected values are computed straight from the Cosmos documents. "
+        f"**{passed} of {len(checks)} answers** contain every expected value.",
+        "",
+        "| # | Question | Expected | Result | Time (s) |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for i, c in enumerate(checks, 1):
+        expected = ", ".join(c.expected) or c.note
+        result = "pass" if c.passed else f"missing {', '.join(c.missing)}"
+        lines.append(f"| {i} | {c.question} | {expected} | {result} | {c.seconds:.1f} |")
+    lines += ["", "## Answers", ""]
+    for i, c in enumerate(checks, 1):
+        lines += [f"**{i}. {c.question}**", "", c.answer.strip(), ""]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--provider", default="gemini", choices=["gemini", "ollama"])
+    parser.add_argument("--model", default=None)
+    parser.add_argument("--out", default="data/accuracy_check.md")
+    args = parser.parse_args(argv)
+
+    from app.agent.agent import build_agent
+    from app.agent.llm import default_model
+    from app.asrs.store import route_container
+
+    query = "SELECT c.id, c.origin, c.dest, c.month_key, c.totals, c.by_airline FROM c"
+    docs = list(route_container().query_items(query, enable_cross_partition_query=True))
+    checks = build_checks(docs)
+    model = args.model or default_model(args.provider)
+    run(checks, build_agent(args.provider, model))
+
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(report(checks, model), encoding="utf-8")
+    print(f"\n{sum(c.passed for c in checks)} of {len(checks)} passed. Wrote {out}")
+
+
+if __name__ == "__main__":
+    main()
