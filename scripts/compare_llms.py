@@ -1,7 +1,7 @@
 """Ask the same questions with each chat model and write a comparison table (markdown).
 
     python scripts/compare_llms.py                      # gemini + ollama, default models
-    python scripts/compare_llms.py --models gemini:gemini-3.6-flash ollama:qwen2.5:7b
+    python scripts/compare_llms.py --models gemini:gemini-3.5-flash-lite ollama:qwen2.5:7b
     python scripts/compare_llms.py --out data/llm_comparison.md
 
 For each question it records the time, the tools called with their arguments, and the answer,
