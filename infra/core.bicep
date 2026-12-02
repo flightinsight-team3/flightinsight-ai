@@ -380,6 +380,21 @@ resource funcKv 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
+// ---------------------------------------------------------------- Team member access
+// Jing Chen (ASRS/AI module, jchen-* branches) needs to read raw/ locally to test asrs/ingest
+// against real CSVs. Scoped to the raw container only, not the whole storage account.
+var jchenPrincipalId = '98cc1fee-cf54-4c6a-9547-83e73808a2d2'
+
+resource jchenLakeRaw 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(lakeContainer[0].id, jchenPrincipalId, roleIds.blobDataContributor)
+  scope: lakeContainer[0]
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.blobDataContributor)
+    principalId: jchenPrincipalId
+    principalType: 'User'
+  }
+}
+
 // ---------------------------------------------------------------- Outputs (no secrets)
 output dataLakeName string = lake.name
 output sqlServerName string = sqlServer.name
