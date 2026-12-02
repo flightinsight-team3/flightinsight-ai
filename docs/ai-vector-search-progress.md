@@ -87,7 +87,9 @@ qwen2.5:7b took 177.6 seconds and got one answer wrong.
 | Cost | Free tier (quota per Google Cloud project) | Free |
 
 Tested on an Intel Core i7 laptop with 16 GB RAM and no GPU. `gemini-3.8-flash` kept timing
-out on the test day, so the default is `gemini-3.6-flash` (set with `GEMINI_MODEL`).
+out on the test day, so we first used `gemini-3.6-flash`. On a later test it returned 503 (high
+demand) for 4 of 4 questions while `gemini-3.5-flash-lite` answered all 4 correctly in 2.5 s on
+average, so the default is now `gemini-3.5-flash-lite` (set with `GEMINI_MODEL`).
 Embeddings stay on Ollama + `nomic-embed-text` whichever chat model is used, because queries
 must be embedded with the same model as the reports.
 

@@ -39,3 +39,32 @@ class Sums:
 
 def ratio(part: float, whole: float, digits: int = 4) -> float | None:
     return round(part / whole, digits) if whole else None
+
+
+# Delay causes: route_summaries.delay_causes_min holds minutes of delay per cause (from
+# vw_route_summary). BTS records causes only for flights arriving 15 or more minutes late.
+CAUSES = {
+    "carrier": "airline",
+    "weather": "weather",
+    "nas": "air_traffic_system",
+    "security": "security",
+    "late_aircraft": "late_aircraft",
+}
+NOT_LOADED = "not loaded yet"
+
+
+def add_causes(total: dict[str, float], causes: dict | None) -> bool:
+    """Add one document's delay_causes_min into total. False when the document has none."""
+    if not isinstance(causes, dict):
+        return False
+    for key in CAUSES:
+        total[key] = total.get(key, 0) + (causes.get(key) or 0)
+    return True
+
+
+def cause_shares(minutes: dict[str, float]) -> dict[str, float] | None:
+    """Share of delay minutes per cause, with readable names; None when there are no minutes."""
+    whole = sum(minutes.get(key, 0) for key in CAUSES)
+    if not whole:
+        return None
+    return {label: ratio(minutes.get(key, 0), whole) for key, label in CAUSES.items()}

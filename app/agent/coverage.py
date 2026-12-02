@@ -28,6 +28,22 @@ def asrs_months(container) -> list[int]:
     return kept
 
 
+def route_details(container) -> str:
+    """Whether route_summaries has delay causes and best departure hours (from vw_route_summary)."""
+    def count(where: str) -> int:
+        query = f"SELECT VALUE COUNT(1) FROM c WHERE {where}"
+        return next(iter(container.query_items(query, enable_cross_partition_query=True)), 0)
+
+    total = count("true")
+    causes = count("IS_OBJECT(c.delay_causes_min)")
+    hours = count("IS_DEFINED(c.best_departure_hours)")
+    if not causes and not hours:
+        return "not loaded yet"
+    if causes == hours == total:
+        return "loaded"
+    return f"delay causes in {causes} of {total} route-months, best departure hours in {hours}"
+
+
 def describe_months(months: list[int]) -> str:
     """[202401, 202402] -> "January 2024 to February 2024 (202401-202402)"."""
     if not months:
@@ -41,17 +57,20 @@ def describe_months(months: list[int]) -> str:
 
 
 def load_coverage(route_container=None, asrs_container=None, network=None) -> dict[str, str]:
-    """{"routes", "asrs", "network"} for the prompt; UNKNOWN for a source that fails.
+    """{"routes", "route_details", "asrs", "network"} for the prompt; UNKNOWN for a source
+    that fails.
     network: a callable returning the graph status (default route_network.network_status)."""
     from app.asrs import store
 
     coverage = {}
     for key, reader, container, open_default in (
-        ("routes", route_months, route_container, store.route_container),
-        ("asrs", asrs_months, asrs_container, store.asrs_container),
-    ):
+        ("routes", lambda c: describe_months(route_months(c)), route_container,
+         store.route_container),
+        ("route_details", route_details, route_container, store.route_container),
+        ("asrs", lambda c: describe_months(asrs_months(c)), asrs_container, store.asrs_container),
+    ):  # fmt: skip
         try:
-            coverage[key] = describe_months(reader(container or open_default()))
+            coverage[key] = reader(container or open_default())
         except Exception as e:  # Cosmos unreachable: the agent still starts
             log.warning("Could not read %s coverage: %s", key, e)
             coverage[key] = UNKNOWN

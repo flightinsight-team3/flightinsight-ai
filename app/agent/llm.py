@@ -11,10 +11,10 @@ from app.settings import load_dotenv, setting
 from etl.embeddings import DEFAULT_BASE_URL
 
 PROVIDERS = ("gemini", "ollama")
-DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"  # 3.6-flash often returned 503 (high demand)
 DEFAULT_OLLAMA_MODEL = "qwen2.5:7b"
 # Tried in order when the Gemini model fails, e.g. 503 "model is experiencing high demand".
-DEFAULT_GEMINI_FALLBACKS = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+DEFAULT_GEMINI_FALLBACKS = "gemini-3.1-flash-lite"
 GEMINI_TIMEOUT = 20  # seconds; with low thinking a call takes ~3-5 s, so a hang means overload
 # Gemini 3 "thinks" before answering, which was ~16 s of each ~18 s call in our tests; "low"
 # took ~3 s and "off" ~1.4 s. The agent calls the model 2-4 times per question.

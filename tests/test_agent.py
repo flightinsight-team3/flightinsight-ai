@@ -101,6 +101,14 @@ def test_system_prompt_lists_coverage_and_airports():
     prompt = build_system_prompt({"routes": "January to February 2024", "asrs": "Q1 2024"})
     assert "January to February 2024" in prompt and "Q1 2024" in prompt
     assert "New York: EWR (Newark Liberty), JFK (John F. Kennedy), LGA (LaGuardia)" in prompt
+    assert "Delay causes and best departure hours: not loaded yet." in prompt
+
+
+def test_system_prompt_says_when_route_details_are_loaded():
+    coverage = {"routes": "January 2024", "asrs": "Q1 2024", "route_details": "loaded"}
+    prompt = build_system_prompt(coverage)
+    assert "Delay causes and best departure hours: loaded." in prompt
+    assert "listed in clock order, not ranked" in prompt
 
 
 def test_cited_reports_follow_the_answer_order():

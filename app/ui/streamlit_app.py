@@ -38,7 +38,9 @@ def coverage() -> dict[str, str]:
 
 st.set_page_config(page_title="FlightInsight AI", page_icon="✈️")
 st.title("✈️ FlightInsight AI")
-routes, asrs, network = (text.split(" (the data")[0] for text in coverage().values())
+routes, asrs, network = (
+    coverage()[key].split(" (the data")[0] for key in ("routes", "asrs", "network")
+)
 st.caption(f"Route statistics: {routes} · ASRS safety reports: {asrs} · Route network: {network}")
 
 
