@@ -33,7 +33,7 @@ answer.text, answer.tool_calls, answer.seconds
 | Tool | File | Data source | Status |
 |---|---|---|---|
 | `search_safety_reports(query, filters, top_k)` | `tools/safety_search.py` | Cosmos `asrs_reports` vector search | Done |
-| `get_route_delay_stats(origin, dest, start_month, end_month)` | `tools/route_stats.py` | Cosmos `route_summaries` | Done. Same signature as `cosmos/route_queries.py`; the agent's version (`get_city_route_stats`) also takes city names and combines a city's airports |
+| `get_route_delay_stats(origin, dest, start_month, end_month)` | `tools/route_stats.py` | Cosmos `route_summaries` | Done. The team's NoSQL route query (replaces `cosmos/route_queries.py`); the agent's version (`get_city_route_stats`) also takes city names and combines a city's airports |
 | `get_delay_breakdown(by, start_month, end_month, metric, order, top_n)` | `tools/delay_breakdown.py` | Cosmos `route_summaries` | Done. Ranks airlines or airports, flight-weighted |
 | `query_route_network(kind, origin, dest, top_n)` | `tools/route_network.py` | Cosmos Gremlin `route_network` | Done: nonstop destinations, hubs, one-stop connections. Included in the agent only when the graph is reachable and has data (needs `COSMOS_GREMLIN_ENDPOINT` and `COSMOS_GREMLIN_KEY`) |
 

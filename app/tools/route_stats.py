@@ -1,7 +1,7 @@
 """Route statistics from Cosmos route_summaries.
 
-get_route_delay_stats: one route (airport codes), same signature as cosmos/route_queries.py,
-but it reuses the app's Cosmos connection (key or `az login`) and validates its input,
+get_route_delay_stats: one route (airport codes); the team's NoSQL route query.
+It reuses the app's Cosmos connection (key or `az login`) and validates its input,
 because the arguments come from an LLM.
 get_city_route_stats: city names or codes; a city with several airports ("New York": EWR, JFK,
 LGA) queries every airport pair and adds a combined total per month.

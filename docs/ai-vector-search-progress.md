@@ -44,7 +44,7 @@ All 15 modules are done. 200 unit tests pass and `ruff check` passes.
 | Embeddings | `functions/etl/embeddings.py` | Ollama + `nomic-embed-text`, 768 dimensions | Unit tests + real run |
 | Embedding loader | `scripts/embed_asrs.py` | Embeds reports in batches and writes them to Cosmos `asrs_reports`; can resume | All 1,291 reports loaded |
 | Safety report search | `app/tools/safety_search.py` | `search_safety_reports`: semantic search with month, airport and aircraft filters | Real queries, about 0.1 s each |
-| Route delay stats | `app/tools/route_stats.py` | `get_route_delay_stats`: reads Cosmos `route_summaries`; same signature as `cosmos/route_queries.py`. Accepts city names; a city with several airports (New York: EWR, JFK, LGA) is queried as a whole with a flight-weighted combined total | Numbers match the Cosmos documents |
+| Route delay stats | `app/tools/route_stats.py` | `get_route_delay_stats`: reads Cosmos `route_summaries`; the team's only NoSQL route query (`cosmos/route_queries.py` was removed). Accepts city names; a city with several airports (New York: EWR, JFK, LGA) is queried as a whole with a flight-weighted combined total | Numbers match the Cosmos documents |
 | Delay rankings | `app/tools/delay_breakdown.py` | `get_delay_breakdown`: ranks airlines, departure airports or arrival airports by average delay, on-time rate or cancellation rate, flight-weighted across all routes | Unit tests + real data |
 | Airports and data coverage | `app/names.py`, `app/agent/coverage.py` | The 30 airports with their cities and airline names; the loaded months are read from Cosmos when the agent starts, so the prompt never goes stale | Unit tests + real data |
 | LLM selection | `app/agent/llm.py` | Switches between Gemini and a local Ollama model; falls back to Gemini Flash-Lite when Gemini is overloaded (20 s timeout); Gemini thinking set to "low" (`GEMINI_THINKING`) | Unit tests + real run |
@@ -93,12 +93,12 @@ must be embedded with the same model as the reports.
 
 ## Remaining work
 
-Five items remain on this module; one waits on the graph database.
+Four items remain on this module; one waits on the graph database.
 
 **This module**
 
 - [x] Merge the first version (#24)
-- [ ] Keep one implementation of `get_route_delay_stats` (`cosmos/route_queries.py` and `app/tools/route_stats.py` are both on main)
+- [x] Keep one implementation of `get_route_delay_stats`: `app/tools/route_stats.py` (`cosmos/route_queries.py` removed)
 - [x] Route network tool (`query_route_network`), switched on automatically when the graph has data
 - [ ] Test the route network tool on the real graph once it is loaded; it connects with the Gremlin account key (`COSMOS_GREMLIN_KEY`), because Gremlin on Cosmos DB has no Entra ID sign-in
 - [x] Make answers faster: about 39 s to about 3 s per question (3 test questions, same answers), mostly by lowering Gemini's thinking level
