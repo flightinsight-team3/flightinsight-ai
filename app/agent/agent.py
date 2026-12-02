@@ -20,6 +20,7 @@ from langchain_core.tools import BaseTool, tool
 
 from app.names import airport_list
 from app.tools.delay_breakdown import get_delay_breakdown
+from app.tools.flight_lookup import lookup_flight
 from app.tools.route_network import query_route_network
 from app.tools.route_stats import get_city_route_stats
 from app.tools.safety_search import search_safety_reports
@@ -35,6 +36,7 @@ using tools. Data currently loaded:
   Delay causes and best departure hours: {route_details}.
 - NASA ASRS voluntary safety reports: {asrs}.
 - Route network graph (nonstop routes, hubs, connections): {network}.
+- Single-flight lookup (BTS flight records in Azure SQL): {flights}.
 
 Tools:
 - get_route_delay_stats: one route between two airports or cities, per month and per airline.
@@ -54,6 +56,7 @@ Tools:
   returns fewer than 3 reports, search again without airport_code and say that the results
   are not specific to that airport.
 {network_tool}
+{flight_tool}
 
 The 30 airports, by city: {airports}.
 
@@ -97,6 +100,21 @@ NO_NETWORK_TOOL = """\
   feature is not available yet; do not guess routes."""
 
 
+FLIGHT_TOOL = """\
+- lookup_flight: one flight by airline, flight number and local departure date, e.g. AA 100 on
+  2024-01-15: status, delays, delay causes and the weather at both airports. One result per
+  leg. Times are UTC except scheduled_departure_local. BTS records delay causes only for
+  arrivals 15+ minutes late. Flights between the 30 busiest airports only. If no leg is found,
+  say the flight is not in the loaded data for that date."""
+NO_FLIGHT_TOOL = """\
+- There is no flight lookup tool yet. For questions about one specific flight (e.g. "was AA 100
+  late on January 15"), say this feature is not available yet; route statistics may help."""
+
+
+def flights_ready(coverage: dict[str, str]) -> bool:
+    return coverage.get("flights", "").startswith("available")
+
+
 def network_ready(coverage: dict[str, str]) -> bool:
     return coverage.get("network", "").startswith("ready")
 
@@ -109,6 +127,8 @@ def build_system_prompt(coverage: dict[str, str]) -> str:
         asrs=coverage["asrs"],
         network=coverage.get("network", "not configured"),
         network_tool=NETWORK_TOOL if network_ready(coverage) else NO_NETWORK_TOOL,
+        flights=coverage.get("flights", "not configured"),
+        flight_tool=FLIGHT_TOOL if flights_ready(coverage) else NO_FLIGHT_TOOL,
         airports=airport_list(),
     )
 
@@ -118,6 +138,7 @@ def build_tools(
     route_stats: Callable[..., dict] = get_city_route_stats,
     delay_breakdown: Callable[..., dict] = get_delay_breakdown,
     route_network: Callable[..., dict] | None = None,
+    flight_lookup: Callable[..., dict] | None = None,
 ) -> list[BaseTool]:
     """The agent's tools. Errors are returned as text so the LLM can fix its arguments."""
 
@@ -185,6 +206,21 @@ def build_tools(
         return run(lambda: delay_breakdown(by, start_month, end_month, metric, order, top_n))
 
     tools = [search_tool, route_tool, delay_tool]
+
+    if flight_lookup is not None:
+
+        @tool("lookup_flight", parse_docstring=True)
+        def flight_tool(airline: str, flight_number: str, flight_date: str) -> str:
+            """Status of one flight on one date: times, delays, delay causes and weather.
+
+            Args:
+                airline: Carrier code (AA) or airline name (American Airlines).
+                flight_number: Flight number, e.g. "100".
+                flight_date: Local departure date, yyyy-mm-dd, e.g. 2024-01-15.
+            """
+            return run(lambda: flight_lookup(airline, flight_number, flight_date))
+
+        tools.append(flight_tool)
     if route_network is None:
         return tools
 
@@ -214,9 +250,9 @@ def run(call: Callable[[], list[dict] | dict]) -> str:
         return f"Error: the data service failed ({type(e).__name__}: {e})"
     if not results:
         return "No results."
-    data_keys = ("routes", "ranking", "hubs", "destinations", "direct", "one_stop")
+    data_keys = ("routes", "ranking", "hubs", "destinations", "direct", "one_stop", "legs")
     if isinstance(results, dict) and not any(results.get(k) for k in data_keys):
-        return "No results for these airports or months."
+        return "No results for these airports, flights or dates."
     return json.dumps(results, ensure_ascii=False, default=str)
 
 
@@ -258,7 +294,8 @@ def build_agent(
         system_prompt = system_prompt or build_system_prompt(coverage)
         if tools is None:
             network = query_route_network if network_ready(coverage) else None
-            tools = build_tools(route_network=network)
+            flights = lookup_flight if flights_ready(coverage) else None
+            tools = build_tools(route_network=network, flight_lookup=flights)
     if llm is None:
         from app.agent.llm import fallback_llms, make_llm
 

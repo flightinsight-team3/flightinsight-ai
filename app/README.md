@@ -36,12 +36,27 @@ answer.text, answer.tool_calls, answer.seconds
 | `get_route_delay_stats(origin, dest, start_month, end_month)` | `tools/route_stats.py` | Cosmos `route_summaries` | Done. The team's NoSQL route query (replaces `cosmos/route_queries.py`); the agent's version (`get_city_route_stats`) also takes city names and combines a city's airports |
 | `get_delay_breakdown(by, start_month, end_month, metric, order, top_n)` | `tools/delay_breakdown.py` | Cosmos `route_summaries` | Done. Ranks airlines or airports, flight-weighted |
 | `query_route_network(kind, origin, dest, top_n)` | `tools/route_network.py` | Cosmos Gremlin `route_network` | Done: nonstop destinations, hubs, one-stop connections. Included in the agent only when the graph is reachable and has data (needs `COSMOS_GREMLIN_ENDPOINT` and `COSMOS_GREMLIN_KEY`) |
+| `lookup_flight(airline, flight_number, flight_date)` | `tools/flight_lookup.py` | Azure SQL `dbo.fn_flight_status` | Done, tested with a fake database. Included in the agent only when `SQL_SERVER` is set (see below) |
 
 `names.py` lists the 30 airports (with cities) and airline names. `agent/coverage.py` reads the
 loaded months from Cosmos when the agent starts, so the prompt always names the right months.
 
 `asrs/` holds the ASRS pieces shared by the search tool and `scripts/embed_asrs.py`:
 CSV parsing (`parse.py`), Ollama embeddings (`embeddings.py`) and the Cosmos container (`store.py`).
+
+## Flight lookup (Azure SQL)
+
+`lookup_flight` calls `dbo.fn_flight_status`. It signs in with your `az login` account (in Azure:
+the app's managed identity), so no password is stored. Setup on a Mac:
+
+```bash
+brew tap microsoft/mssql-release https://github.com/Microsoft/homebrew-mssql-release
+brew install unixodbc msodbcsql18
+```
+
+Then set `SQL_SERVER` (and `SQL_DATABASE` if not `flightinsight`) in `.env`. Your account needs a
+`db_datareader` user in the database, and your IP needs a rule in the SQL server firewall. The
+database pauses when idle: the first lookup after a pause takes about a minute.
 
 ## search_safety_reports
 

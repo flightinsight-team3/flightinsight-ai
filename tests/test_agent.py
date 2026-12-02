@@ -86,7 +86,7 @@ def test_empty_result_says_no_results():
     empty_route = {"origin_airports": ["ATL"], "dest_airports": ["ORD"], "routes": []}
     tools, _ = tools_with(route_stats=empty_route)
     out = tools["get_route_delay_stats"].invoke({"origin": "ATL", "dest": "ORD", "start_month": 1})
-    assert out == "No results for these airports or months."
+    assert out == "No results for these airports, flights or dates."
 
 
 def test_delay_tool_passes_defaults():
@@ -191,3 +191,44 @@ def test_prompt_and_tools_follow_the_network_status(monkeypatch):
     for coverage in (off, ready):
         build_agent(llm=ScriptedModel(messages=iter([AIMessage("ok")])), coverage=coverage)
     assert seen == [None, agent_module.query_route_network]
+
+
+def test_flight_tool_only_when_given():
+    tools, _ = tools_with()
+    assert "lookup_flight" not in tools
+    calls = []
+
+    def fake_lookup(airline, flight_number, flight_date):
+        calls.append((airline, flight_number, flight_date))
+        return {"airline": "AA", "legs": [{"status": "On time"}]}
+
+    with_flights = {t.name: t for t in build_tools(flight_lookup=fake_lookup)}
+    args = {"airline": "AA", "flight_number": "100", "flight_date": "2024-01-15"}
+    out = json.loads(with_flights["lookup_flight"].invoke(args))
+    assert calls == [("AA", "100", "2024-01-15")] and out["legs"][0]["status"] == "On time"
+
+
+def test_no_legs_says_no_results():
+    tools = {t.name: t for t in build_tools(flight_lookup=lambda *a: {"airline": "AA", "legs": []})}
+    args = {"airline": "AA", "flight_number": "1", "flight_date": "2024-01-15"}
+    assert tools["lookup_flight"].invoke(args) == "No results for these airports, flights or dates."
+
+
+def test_prompt_and_tools_follow_the_flight_status(monkeypatch):
+    base = {"routes": "r", "asrs": "a", "network": "not configured"}
+    ready = {**base, "flights": "available (the first lookup can take a minute)"}
+    off = {**base, "flights": "not configured"}
+    assert "- lookup_flight:" in build_system_prompt(ready)
+    assert "no flight lookup tool yet" in build_system_prompt(off)
+
+    seen = []
+    real_build_tools = agent_module.build_tools
+
+    def recording_build_tools(**kwargs):
+        seen.append(kwargs.get("flight_lookup"))
+        return real_build_tools(**kwargs)
+
+    monkeypatch.setattr(agent_module, "build_tools", recording_build_tools)
+    for coverage in (off, ready):
+        build_agent(llm=ScriptedModel(messages=iter([AIMessage("ok")])), coverage=coverage)
+    assert seen == [None, agent_module.lookup_flight]

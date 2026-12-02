@@ -61,13 +61,17 @@ def test_asrs_months_drop_stray_reports():
 def test_load_coverage_survives_an_unreachable_source():
     routes = FakeMonths({202402: 1, 202401: 1})
     coverage = load_coverage(
-        route_container=routes, asrs_container=Broken(), network=lambda: "not configured"
+        route_container=routes,
+        asrs_container=Broken(),
+        network=lambda: "not configured",
+        flights=lambda: "not configured",
     )
     assert coverage == {
         "routes": "January 2024 to February 2024 (202401-202402)",
         "route_details": "not loaded yet",
         "asrs": UNKNOWN,
         "network": "not configured",
+        "flights": "not configured",
     }
 
 
@@ -81,3 +85,12 @@ def test_load_coverage_survives_an_unreachable_source():
 )
 def test_route_details(counts, expected):
     assert route_details(FakeDetails(*counts)) == expected
+
+
+def test_flight_status_never_connects(monkeypatch):
+    from app.agent import coverage
+
+    monkeypatch.setattr("app.sql.sql_settings", lambda: None)
+    assert coverage.flight_status() == "not configured"
+    monkeypatch.setattr("app.sql.sql_settings", lambda: {"server": "s", "database": "d"})
+    assert coverage.flight_status().startswith("available")
