@@ -10,3 +10,4 @@ azure-cosmos
 azure-identity
 requests
 gremlinpython
+pyodbc  # Azure SQL flight lookup; needs the Microsoft ODBC Driver 18 for SQL Server

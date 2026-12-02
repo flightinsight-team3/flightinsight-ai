@@ -56,9 +56,20 @@ def describe_months(months: list[int]) -> str:
     return ", ".join(f"{_name(m)} ({m})" for m in months)
 
 
-def load_coverage(route_container=None, asrs_container=None, network=None) -> dict[str, str]:
-    """{"routes", "route_details", "asrs", "network"} for the prompt; UNKNOWN for a source
-    that fails.
+def flight_status() -> str:
+    """Whether Azure SQL is configured. Does not connect: that would wake a paused database."""
+    from app.sql import sql_settings
+
+    if sql_settings() is None:
+        return "not configured"
+    return "available (the first lookup can take a minute while the database wakes up)"
+
+
+def load_coverage(
+    route_container=None, asrs_container=None, network=None, flights=flight_status
+) -> dict[str, str]:
+    """{"routes", "route_details", "asrs", "network", "flights"} for the prompt; UNKNOWN for a
+    source that fails.
     network: a callable returning the graph status (default route_network.network_status)."""
     from app.asrs import store
 
@@ -77,6 +88,7 @@ def load_coverage(route_container=None, asrs_container=None, network=None) -> di
     if network is None:
         from app.tools.route_network import network_status as network
     coverage["network"] = network()
+    coverage["flights"] = flights()
     return coverage
 
 
