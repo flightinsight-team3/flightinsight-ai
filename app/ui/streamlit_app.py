@@ -17,8 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # `streamlit run` 
 
 import streamlit as st  # noqa: E402
 
-from app.agent.agent import ask, build_agent, build_system_prompt, cited_reports  # noqa: E402
+from app.agent.agent import ask, build_agent, cited_reports  # noqa: E402
 from app.agent.coverage import load_coverage  # noqa: E402
+from app.agent.health import check_ollama  # noqa: E402
 from app.agent.llm import PROVIDERS, default_model  # noqa: E402
 
 EXAMPLES = [
@@ -37,8 +38,17 @@ def coverage() -> dict[str, str]:
 
 st.set_page_config(page_title="FlightInsight AI", page_icon="✈️")
 st.title("✈️ FlightInsight AI")
-routes, asrs = (text.split(" (the data")[0] for text in coverage().values())
-st.caption(f"Route statistics: {routes} · ASRS safety reports: {asrs}")
+routes, asrs, network = (text.split(" (the data")[0] for text in coverage().values())
+st.caption(f"Route statistics: {routes} · ASRS safety reports: {asrs} · Route network: {network}")
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def ollama_status():
+    return check_ollama()
+
+
+if not (status := ollama_status()).ok:
+    st.warning(status.message, icon="⚠️")
 
 with st.sidebar:
     provider = st.radio("Model provider", PROVIDERS, format_func=str.capitalize)
@@ -51,7 +61,7 @@ with st.sidebar:
 
 @st.cache_resource(show_spinner=False)
 def agent_for(provider: str, model: str):
-    return build_agent(provider, model, system_prompt=build_system_prompt(coverage()))
+    return build_agent(provider, model, coverage=coverage())
 
 
 def show_report(report: dict) -> None:

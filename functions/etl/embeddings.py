@@ -1,4 +1,5 @@
-"""Embeddings from a local Ollama server (nomic-embed-text, 768 dimensions).
+"""Embeddings from an Ollama server (nomic-embed-text, 768 dimensions): local on a laptop,
+a container in Azure (OLLAMA_BASE_URL).
 
 nomic-embed-text needs task prefixes: "search_document: " for reports and "search_query: " for
 questions. Reports and questions must use the same model, or the vectors are not comparable.
@@ -6,9 +7,9 @@ questions. Reports and questions must use the same model, or the vectors are not
 
 from __future__ import annotations
 
-import requests
+import os
 
-from app.settings import setting
+import requests
 
 DOCUMENT_PREFIX = "search_document: "
 QUERY_PREFIX = "search_query: "
@@ -28,8 +29,8 @@ class OllamaEmbedder:
         timeout: float = 300,
         session: requests.Session | None = None,
     ):
-        self.base_url = (base_url or setting("OLLAMA_BASE_URL", DEFAULT_BASE_URL)).rstrip("/")
-        self.model = model or setting("EMBEDDING_MODEL", DEFAULT_MODEL)
+        self.base_url = (base_url or os.getenv("OLLAMA_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+        self.model = model or os.getenv("EMBEDDING_MODEL") or DEFAULT_MODEL
         self.timeout = timeout
         self.session = session or requests.Session()
 

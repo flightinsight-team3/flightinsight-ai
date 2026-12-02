@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app.asrs.embeddings import DOCUMENT_PREFIX
+from etl.embeddings import DOCUMENT_PREFIX
 
 # (group, field) of each column we read. The group is a preference, not a requirement.
 ACN = ("", "ACN")

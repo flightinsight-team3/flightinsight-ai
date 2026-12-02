@@ -150,3 +150,36 @@ def test_endless_tool_loop_is_stopped(monkeypatch):
 
     answer = ask(build_agent(llm=llm, tools=list(tools.values()), system_prompt=PROMPT), "q")
     assert answer.text.startswith("Stopped")
+
+
+def test_network_tool_only_when_given():
+    tools, _ = tools_with()
+    assert "query_route_network" not in tools
+    calls = []
+
+    def fake_network(kind, origin, dest, top_n):
+        calls.append((kind, origin, dest, top_n))
+        return {"kind": kind, "hubs": [{"code": "ATL"}]}
+
+    with_network = {t.name: t for t in build_tools(route_network=fake_network)}
+    out = json.loads(with_network["query_route_network"].invoke({"kind": "hubs"}))
+    assert calls == [("hubs", None, None, 10)] and out["hubs"][0]["code"] == "ATL"
+
+
+def test_prompt_and_tools_follow_the_network_status(monkeypatch):
+    ready = {"routes": "r", "asrs": "a", "network": "ready (840 routes, 2024)"}
+    off = {"routes": "r", "asrs": "a", "network": "not loaded yet"}
+    assert "query_route_network:" in build_system_prompt(ready)
+    assert "not available yet" in build_system_prompt(off)
+
+    seen = []
+    real_build_tools = agent_module.build_tools
+
+    def recording_build_tools(**kwargs):
+        seen.append(kwargs.get("route_network"))
+        return real_build_tools(**kwargs)
+
+    monkeypatch.setattr(agent_module, "build_tools", recording_build_tools)
+    for coverage in (off, ready):
+        build_agent(llm=ScriptedModel(messages=iter([AIMessage("ok")])), coverage=coverage)
+    assert seen == [None, agent_module.query_route_network]

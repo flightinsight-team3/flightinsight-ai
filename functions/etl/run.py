@@ -14,7 +14,7 @@ import argparse
 import json
 from pathlib import Path
 
-from etl import airports, bts, noaa
+from etl import airports, asrs, bts, noaa
 from etl.common import parse_month_key
 from etl.storage import LakeSink, LocalSink
 
@@ -23,6 +23,7 @@ SOURCES = {
     "bts": bts.ingest_month,
     "airports": airports.ingest_month,
     "noaa": noaa.ingest_month,
+    "asrs": asrs.ingest_month,
 }
 
 
