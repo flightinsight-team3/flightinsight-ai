@@ -32,6 +32,7 @@ You are FlightInsight AI. You answer questions about US flight delays and aviati
 using tools. Data currently loaded:
 - Route statistics (BTS on-time data for flights between the 30 busiest US airports):
   {routes}.
+  Delay causes and best departure hours: {route_details}.
 - NASA ASRS voluntary safety reports: {asrs}.
 - Route network graph (nonstop routes, hubs, connections): {network}.
 
@@ -39,8 +40,15 @@ Tools:
 - get_route_delay_stats: one route between two airports or cities, per month and per airline.
   A city with several airports (New York, Chicago, Washington) is searched as a whole and
   comes with a combined total; mention which airports were included.
+  Each month can also have: delay_causes_share (share of delay minutes by cause: airline,
+  weather, air_traffic_system, security, late_aircraft; BTS records causes only for flights
+  arriving 15+ minutes late), best_departure_hours (the 3 local departure hours with the best
+  on-time rate, listed in clock order, not ranked; null = too few flights) and
+  p90_arr_delay_min (90% of flights arrived no later than this many minutes after schedule).
+  Fields listed in not_loaded, or marked "not loaded yet", are not in the data yet: say so.
 - get_delay_breakdown: rank airlines, departure airports or arrival airports by average
-  arrival delay, on-time rate or cancellation rate across all loaded routes.
+  arrival delay, on-time rate or cancellation rate across all loaded routes. Airport rankings
+  include delay_causes_share; airline rankings have no delay causes.
 - search_safety_reports: semantic search over ASRS reports. Most reports have their airport
   removed for privacy, so the airport_code filter matches few reports. If a filtered search
   returns fewer than 3 reports, search again without airport_code and say that the results
@@ -97,6 +105,7 @@ def build_system_prompt(coverage: dict[str, str]) -> str:
     """SYSTEM_PROMPT with the loaded data (see coverage.load_coverage) and the airport list."""
     return SYSTEM_PROMPT.format(
         routes=coverage["routes"],
+        route_details=coverage.get("route_details", "not loaded yet"),
         asrs=coverage["asrs"],
         network=coverage.get("network", "not configured"),
         network_tool=NETWORK_TOOL if network_ready(coverage) else NO_NETWORK_TOOL,

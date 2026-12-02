@@ -95,3 +95,34 @@ def test_bad_arguments_raise(kwargs, message):
     kwargs.setdefault("start_month", 202401)
     with pytest.raises(ValueError, match=message):
         get_delay_breakdown(container=FakeContainer(), **kwargs)
+
+
+def with_causes(docs, causes):
+    return [{**d, "delay_causes_min": causes.get((d["origin"], d["dest"]))} for d in docs]
+
+
+def test_airport_ranking_adds_up_delay_causes():
+    causes = {("ATL", "ORD"): {"carrier": 300, "weather": 100, "nas": 0, "security": 0,
+                               "late_aircraft": 0},
+              ("ATL", "SEA"): {"carrier": 100, "weather": 300, "nas": 0, "security": 0,
+                               "late_aircraft": 200}}  # fmt: skip
+    container = FakeContainer(with_causes(DOCS, causes))
+
+    result = get_delay_breakdown("origin", 202401, 202402, min_flights=1, container=container)
+
+    atl = next(r for r in result["ranking"] if r["code"] == "ATL")
+    assert atl["delay_causes_share"] == {"airline": 0.4, "weather": 0.4,
+                                         "air_traffic_system": 0.0, "security": 0.0,
+                                         "late_aircraft": 0.2}  # fmt: skip
+    ord_ = next(r for r in result["ranking"] if r["code"] == "ORD")
+    assert "delay_causes_share" not in ord_  # its route had none
+    assert result["delay_causes"].startswith("share of delay minutes")
+    assert "delay_causes_min" in container.calls[0][0]
+
+
+def test_delay_causes_not_loaded_or_not_per_airline():
+    assert breakdown("dest")["delay_causes"] == "not loaded yet"
+    airline = get_delay_breakdown("airline", 202401, 202402, min_flights=1,
+                                  container=FakeContainer(with_causes(DOCS, {})))  # fmt: skip
+    assert airline["delay_causes"].startswith("not available per airline")
+    assert all("delay_causes_share" not in r for r in airline["ranking"])

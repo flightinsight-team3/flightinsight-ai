@@ -91,3 +91,52 @@ def test_single_airport_pair_has_no_combined_total():
 def test_same_airport_is_rejected():
     with pytest.raises(ValueError, match="same airport"):
         get_city_route_stats("ORD", "ORD", 202401, lookup=fake_lookup([])[0])
+
+
+CAUSES = {"carrier": 600, "weather": 100, "nas": 200, "security": 0, "late_aircraft": 100}
+
+
+def test_delay_causes_become_shares_and_hours_pass_through():
+    loaded = {**doc("ATL-ORD-202401", 425, 413, 0.77, 12.9), "delay_causes_min": CAUSES,
+              "best_departure_hours": [6, 7, 9]}  # fmt: skip
+    lookup, _ = fake_lookup([loaded])
+
+    [route] = get_city_route_stats("ATL", "ORD", 202401, lookup=lookup)["routes"]
+
+    assert route["delay_causes_share"] == {"airline": 0.6, "weather": 0.1,
+                                           "air_traffic_system": 0.2, "security": 0.0,
+                                           "late_aircraft": 0.1}  # fmt: skip
+    assert route["best_departure_hours"] == [6, 7, 9]
+    assert "not_loaded" not in route
+
+
+def test_missing_details_are_named_and_null_hours_are_not_missing():
+    old = doc("ATL-ORD-202401", 425, 413, 0.77, 12.9)  # synced before vw_route_summary
+    few = {**doc("ATL-ORD-202402", 5, 5, 1.0, 0.0), "best_departure_hours": None,
+           "delay_causes_min": dict.fromkeys(CAUSES, 0)}  # fmt: skip
+    lookup, _ = fake_lookup([old, few])
+
+    first, second = get_city_route_stats("ATL", "ORD", 202401, 202402, lookup=lookup)["routes"]
+
+    assert first["not_loaded"] == ["delay_causes_min", "best_departure_hours"]
+    assert "not_loaded" not in second
+    assert second["delay_causes_share"] == "no delay minutes this month"
+
+
+def test_city_total_adds_delay_minutes_before_taking_shares():
+    jfk = {**doc("SEA-JFK-202401", 100, 100, 0.8, 10.0), "delay_causes_min": CAUSES}
+    ewr = {**doc("SEA-EWR-202401", 100, 100, 0.6, 30.0),
+           "delay_causes_min": {**dict.fromkeys(CAUSES, 0), "weather": 1000}}  # fmt: skip
+    lookup, _ = fake_lookup([jfk, ewr])
+
+    [combined] = get_city_route_stats("SEA", "New York", 202401, lookup=lookup)["combined_by_month"]
+
+    assert combined["delay_causes_share"]["weather"] == round(1100 / 2000, 4)
+    assert combined["delay_causes_share"]["airline"] == round(600 / 2000, 4)
+
+
+def test_city_total_says_when_causes_are_not_loaded():
+    found = [doc("SEA-JFK-202401", 100, 100, 0.8, 10.0), doc("SEA-EWR-202401", 100, 100, 0.6, 30.0)]
+    lookup, _ = fake_lookup(found)
+    [combined] = get_city_route_stats("SEA", "New York", 202401, lookup=lookup)["combined_by_month"]
+    assert combined["delay_causes_share"] == "not loaded yet"
