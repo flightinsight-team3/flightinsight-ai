@@ -232,6 +232,16 @@ module cosmosGraph 'graph.bicep' = {
   }
 }
 
+// ---------------------------------------------------------------- AI module (Ollama, Streamlit later)
+module aiPlatform 'containerapps.bicep' = {
+  name: 'ai-platform'
+  params: {
+    location: location
+    prefix: prefix
+    tags: tags
+  }
+}
+
 // ---------------------------------------------------------------- Function App (Flex Consumption)
 // Separate standard storage account: the Functions runtime does not use a hierarchical-namespace account.
 resource funcStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
@@ -313,6 +323,7 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'COSMOS_GREMLIN_DATABASE', value: 'flightinsight' }
         { name: 'COSMOS_GREMLIN_GRAPH', value: 'route_network' }
         { name: 'COSMOS_GREMLIN_KEY', value: '@Microsoft.KeyVault(SecretUri=${kv.properties.vaultUri}secrets/cosmos-graph-key/)' }
+        { name: 'OLLAMA_BASE_URL', value: 'https://${aiPlatform.outputs.ollamaFqdn}' }
       ]
     }
   }
@@ -404,3 +415,6 @@ output dataFactoryName string = adf.name
 output functionAppName string = functionApp.name
 output cosmosNoSqlName string = names.cosmosNoSql
 output cosmosGraphName string = names.cosmosGraph
+output containerRegistryName string = aiPlatform.outputs.registryName
+output containerRegistryLoginServer string = aiPlatform.outputs.registryLoginServer
+output ollamaFqdn string = aiPlatform.outputs.ollamaFqdn

@@ -16,7 +16,8 @@ The resource group trusts the `core` environment of this repository through a **
 
 1. **Register resource providers** (Subscription → *Settings* → *Resource providers* → Register):
    `Microsoft.Storage`, `Microsoft.Sql`, `Microsoft.DataFactory`, `Microsoft.KeyVault`, `Microsoft.Web`,
-   `Microsoft.DocumentDB`, `Microsoft.Insights`. The deployment identity is scoped to the resource group and
+   `Microsoft.DocumentDB`, `Microsoft.Insights`, `Microsoft.App`, `Microsoft.ContainerRegistry`,
+   `Microsoft.OperationalInsights`. The deployment identity is scoped to the resource group and
    cannot register providers itself.
 2. **Managed identity.** *Managed Identities* → Create → resource group `rg-flightinsight-core`,
    region **West US 2**, name `id-github-core`.
