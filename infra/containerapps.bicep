@@ -8,12 +8,23 @@
 // that networking build-out is deferred; this can be tightened later with ingress IP
 // restrictions if needed.
 //
-// Bootstrapping note: `ollamaImage` defaults to a public placeholder so the first deploy doesn't
-// need an image in the registry yet (which doesn't exist until this same deploy creates it).
-// After deploying, build and push the real image with:
-//   az acr build --registry <registryName> --image ollama:latest -f app/docker/ollama.Dockerfile app/docker
-// then redeploy with `ollamaImage` set to `<registryLoginServer>/ollama:latest` (or
-// `az containerapp update --image ...` for a quick one-off update).
+// Bootstrapping note: on a brand new resource group, override `ollamaImage` to a public
+// placeholder for the first deploy, since the registry (and this deploy's own default image
+// reference) doesn't have a real image in it yet.
+// `az acr build` (ACR Tasks) is blocked on this subscription (Azure for Students ->
+// TasksOperationsNotAllowed): build and push locally instead (must be linux/amd64 -- Apple
+// Silicon Macs need --platform linux/amd64, or the revision fails with an OS/Arch mismatch):
+//   docker build --platform linux/amd64 -f app/docker/ollama.Dockerfile -t <registryLoginServer>/ollama:latest app/docker
+//   az acr login --name <registryName> && docker push <registryLoginServer>/ollama:latest
+// then redeploy (or `az containerapp update --image ...` for a quick one-off update).
+//
+// Environment mode note: new Container Apps environments on this subscription default to a
+// lightweight "Express" mode that -- as of this writing -- cannot authenticate a private
+// registry pull at all (neither admin credentials nor managed identity; both fail with
+// "BuildFailed: Authentication failed... Provide 'registryCredentials' ... or
+// 'managedIdentityClientId'", undocumented). `environmentMode: 'WorkloadProfiles'` below forces
+// the non-Express mode, which pulls from ACR normally. This field isn't yet in the stable Bicep
+// type for managedEnvironments, hence the 2026-07-01 apiVersion.
 
 param location string = resourceGroup().location
 param prefix string = 'fi'
@@ -21,8 +32,8 @@ param prefix string = 'fi'
 @description('Container Registry name (globally unique, alphanumeric only, no hyphens).')
 param registryName string = 'acr${prefix}${take(uniqueString(resourceGroup().id), 8)}'
 
-@description('Ollama container image. Defaults to a public placeholder until the real image is pushed to the registry above.')
-param ollamaImage string = 'mcr.microsoft.com/azuredocs/containerapps-helloworld:latest'
+@description('Ollama container image. Defaults to this same deploy\'s own registry (see the bootstrapping note above) -- the first deploy to a brand new resource group needs this overridden to a public placeholder until the real image has been pushed.')
+param ollamaImage string = '${registryName}.azurecr.io/ollama:latest'
 
 param tags object = {
   project: 'flightinsight'
@@ -43,7 +54,7 @@ resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   }
 }
 
-resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
+resource environment 'Microsoft.App/managedEnvironments@2026-07-01' = {
   name: 'cae-${prefix}-${suffix}'
   location: location
   tags: tags
@@ -55,6 +66,10 @@ resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
         sharedKey: logs.listKeys().primarySharedKey
       }
     }
+    environmentMode: 'WorkloadProfiles'
+    workloadProfiles: [
+      { name: 'Consumption', workloadProfileType: 'Consumption' }
+    ]
   }
 }
 
@@ -64,17 +79,16 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   tags: tags
   sku: { name: 'Basic' }
   properties: {
-    // Managed-identity ACR pull is not supported on the "Express" Container Apps environment
-    // this subscription creates by default (error ExpressRegistrySystemIdentityNotSupported) --
-    // the admin credential is Azure's own documented workaround. Scoped narrowly to pulling this
-    // one image, not a data-plane secret; revisit if the environment moves to Workload Profiles.
+    // Admin credentials, not managed identity: simpler, and this registry only ever holds the
+    // one non-sensitive Ollama image (see the environment mode note above for why a registry
+    // identity alone wasn't enough on this subscription's default Express environment).
     adminUserEnabled: true
   }
 }
 
 // Scale to zero when idle: the image bundles the nomic-embed-text model (see
 // app/docker/ollama.Dockerfile) so a cold start doesn't also have to download it.
-resource ollama 'Microsoft.App/containerApps@2024-03-01' = {
+resource ollama 'Microsoft.App/containerApps@2026-07-01' = {
   name: 'ca-${prefix}-ollama'
   location: location
   tags: tags
