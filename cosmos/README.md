@@ -5,7 +5,7 @@ Accounts, containers, partition keys and the vector policy are in `infra/nosql.b
 
 | File | Describes |
 |---|---|
-| `schemas/route_summary.schema.json` | `route_summaries` documents (written by the ADF copy from `vw_route_summary`) |
+| `schemas/route_summary.schema.json` | `route_summaries` documents (written by the `cosmos/sync` Function, `functions/etl/cosmos_sync.py`, reading `vw_route_summary`) |
 | `schemas/asrs_report.schema.json` | `asrs_reports` documents with `narrative_vector` |
 | `samples/*.sample.json` | One valid example per schema; CI validates them |
 | `graph-model.md` | Gremlin vertices and edges |
