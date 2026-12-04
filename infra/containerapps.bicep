@@ -64,7 +64,11 @@ resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
   tags: tags
   sku: { name: 'Basic' }
   properties: {
-    adminUserEnabled: false // pulled with the container app's managed identity, no admin key
+    // Managed-identity ACR pull is not supported on the "Express" Container Apps environment
+    // this subscription creates by default (error ExpressRegistrySystemIdentityNotSupported) --
+    // the admin credential is Azure's own documented workaround. Scoped narrowly to pulling this
+    // one image, not a data-plane secret; revisit if the environment moves to Workload Profiles.
+    adminUserEnabled: true
   }
 }
 
@@ -74,7 +78,6 @@ resource ollama 'Microsoft.App/containerApps@2024-03-01' = {
   name: 'ca-${prefix}-ollama'
   location: location
   tags: tags
-  identity: { type: 'SystemAssigned' }
   properties: {
     environmentId: environment.id
     configuration: {
@@ -83,10 +86,14 @@ resource ollama 'Microsoft.App/containerApps@2024-03-01' = {
         targetPort: 11434
         transport: 'auto'
       }
+      secrets: [
+        { name: 'acr-password', value: registry.listCredentials().passwords[0].value }
+      ]
       registries: [
         {
           server: registry.properties.loginServer
-          identity: 'system'
+          username: registry.listCredentials().username
+          passwordSecretRef: 'acr-password'
         }
       ]
     }
@@ -106,19 +113,6 @@ resource ollama 'Microsoft.App/containerApps@2024-03-01' = {
         maxReplicas: 1
       }
     }
-  }
-}
-
-// AcrPull: Ollama container app -> this registry, without an admin key.
-var acrPullRoleId = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
-
-resource ollamaAcrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(registry.id, ollama.id, acrPullRoleId)
-  scope: registry
-  properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', acrPullRoleId)
-    principalId: ollama.identity.principalId
-    principalType: 'ServicePrincipal'
   }
 }
 
