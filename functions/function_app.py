@@ -45,10 +45,6 @@ def _month(body: dict) -> int:
     return parse_month_key(body["month_key"])
 
 
-def _year(body: dict) -> int:
-    return parse_year(body["year"])
-
-
 @app.route(route="bts/ingest", methods=["POST"])
 def bts_ingest(req: func.HttpRequest) -> func.HttpResponse:
     return _run("bts_ingest", bts.ingest_month, req, _month)
@@ -77,7 +73,24 @@ def asrs_embed(req: func.HttpRequest) -> func.HttpResponse:
 
 @app.route(route="graph/load", methods=["POST"])
 def graph_load(req: func.HttpRequest) -> func.HttpResponse:
-    return _run("graph_load", graph.load_route_edges, req, _year)
+    def parse(body: dict) -> tuple[int, str]:
+        if not isinstance(body, dict):
+            raise ValueError("Request body must be a JSON object")
+
+        year = parse_year(body["year"])
+        database = body.get("database", "prod")
+
+        if database not in ("prod", "dev"):
+            raise ValueError("database must be 'prod' or 'dev'")
+
+        return year, database
+
+    return _run(
+        "graph_load",
+        lambda args: graph.load_route_edges(*args),
+        req,
+        parse,
+    )
 
 
 @app.route(route="cosmos/sync", methods=["POST"])
