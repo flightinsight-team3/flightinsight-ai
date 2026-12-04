@@ -1,8 +1,8 @@
 # Azure SQL to Cosmos DB NoSQL synchronization.
+import json
 from decimal import Decimal
 
 from etl.common import setting, sql_connection
-from etl.transform_routes import build_route_documents, group_route_rows
 
 
 def get_cosmos_container():
@@ -19,32 +19,11 @@ def get_cosmos_container():
 
 
 def fetch_sql_rows(database: str = "prod"):
-    # Read route-month aggregates from Azure SQL (prod flightinsight, or dev flightinsight-dev).
+    # vw_route_summary is already one row per route and month (prod flightinsight, or dev
+    # flightinsight-dev), shaped for route_summaries documents: see its own header comment
+    # and cosmos/schemas/route_summary.schema.json.
 
-    query = """
-        SELECT
-            a.route_key,
-            origin.iata_code AS origin,
-            dest.iata_code AS dest,
-            a.month_key,
-            airline.carrier_code,
-            a.flights,
-            a.cancelled,
-            a.diverted,
-            a.on_time_rate,
-            a.avg_arr_delay_min,
-            a.p90_arr_delay_min,
-            a.weather_delay_share
-        FROM dbo.agg_route_monthly AS a
-        JOIN dbo.dim_routes AS r
-            ON a.route_key = r.route_key
-        JOIN dbo.dim_airports AS origin
-            ON r.origin_airport_key = origin.airport_key
-        JOIN dbo.dim_airports AS dest
-            ON r.dest_airport_key = dest.airport_key
-        JOIN dbo.dim_airlines AS airline
-            ON a.airline_key = airline.airline_key
-    """
+    query = "SELECT * FROM dbo.vw_route_summary"
 
     with sql_connection(database) as connection:
         cursor = connection.cursor()
@@ -59,42 +38,52 @@ def fetch_sql_rows(database: str = "prod"):
     return rows
 
 
-def prepare_rows_for_transform(sql_rows):
-    # Convert SQL values into the format expected by the transformer."""
+def _as_float(value):
+    return float(value) if isinstance(value, Decimal) else value
 
-    prepared_rows = []
 
-    for row in sql_rows:
-        prepared_row = dict(row)
+def build_cosmos_document(row: dict) -> dict:
+    # One vw_route_summary row is already one Cosmos document; reshape its flat
+    # totals_*/delay_*_min columns and its two JSON-string columns into the nested
+    # totals/delay_causes_min/by_airline/best_departure_hours the schema expects.
 
-        for field in [
-            "on_time_rate",
-            "avg_arr_delay_min",
-            "p90_arr_delay_min",
-            "weather_delay_share",
-        ]:
-            value = prepared_row[field]
+    by_airline_json = row["by_airline_json"]
+    best_departure_hours_json = row["best_departure_hours_json"]
 
-            if isinstance(value, Decimal):
-                prepared_row[field] = float(value)
-
-        prepared_row["completed_flights"] = (
-            prepared_row["flights"] - prepared_row["cancelled"] - prepared_row["diverted"]
-        )
-
-        prepared_rows.append(prepared_row)
-
-    return prepared_rows
+    return {
+        "id": row["id"],
+        "route_key": row["route_key"],
+        "origin": row["origin"],
+        "dest": row["dest"],
+        "month_key": row["month_key"],
+        "distance_mi": row["distance_mi"],
+        "totals": {
+            "flights": row["totals_flights"],
+            "cancelled": row["totals_cancelled"],
+            "diverted": row["totals_diverted"],
+            "on_time_rate": _as_float(row["totals_on_time_rate"]),
+            "avg_arr_delay_min": _as_float(row["totals_avg_arr_delay_min"]),
+            "p90_arr_delay_min": _as_float(row["totals_p90_arr_delay_min"]),
+            "weather_delay_share": _as_float(row["totals_weather_delay_share"]),
+        },
+        "delay_causes_min": {
+            "carrier": row["delay_carrier_min"],
+            "weather": row["delay_weather_min"],
+            "nas": row["delay_nas_min"],
+            "security": row["delay_security_min"],
+            "late_aircraft": row["delay_late_aircraft_min"],
+        },
+        "by_airline": json.loads(by_airline_json) if by_airline_json else [],
+        # None means too few flights that month to rank departure hours, not "not synced yet" --
+        # the key must still be present so the agent can tell the two cases apart.
+        "best_departure_hours": (
+            json.loads(best_departure_hours_json) if best_departure_hours_json else None
+        ),
+    }
 
 
 def build_cosmos_documents(sql_rows):
-    # Transform Azure SQL rows into Cosmos DB JSON documents."""
-
-    prepared_rows = prepare_rows_for_transform(sql_rows)
-    grouped = group_route_rows(prepared_rows)
-    documents = build_route_documents(grouped)
-
-    return documents
+    return [build_cosmos_document(row) for row in sql_rows]
 
 
 def sync_routes_to_cosmos(database: str = "prod"):
