@@ -406,6 +406,22 @@ resource jchenLakeRaw 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
+// Azure SQL has no RBAC role assignments of its own: a database user with db_datareader is
+// granted by running CREATE USER / ALTER ROLE inside the database, which needs an Entra ID
+// admin on the server first (this subscription can't create an Entra ID group -- students
+// can't open the Entra ID page -- so this is one person, not a team group; see
+// docs/azure-cicd-setup.md).
+resource sqlAadAdmin 'Microsoft.Sql/servers/administrators@2023-08-01-preview' = {
+  parent: sqlServer
+  name: 'ActiveDirectory'
+  properties: {
+    administratorType: 'ActiveDirectory'
+    login: 'zhao.jinku@northeastern.edu'
+    sid: '8a3e4f19-16f5-4ead-982a-8e8375801183'
+    tenantId: subscription().tenantId
+  }
+}
+
 // ---------------------------------------------------------------- Outputs (no secrets)
 output dataLakeName string = lake.name
 output sqlServerName string = sqlServer.name
