@@ -53,7 +53,7 @@ All 19 modules are done. 249 unit tests pass and `ruff check` passes.
 | Airports and data coverage | `app/names.py`, `app/agent/coverage.py` | The 30 airports with their cities and airline names; the loaded months are read from Cosmos when the agent starts, so the prompt never goes stale | Unit tests + real data |
 | LLM selection | `app/agent/llm.py` | Switches between Gemini and a local Ollama model; default `gemini-3.5-flash-lite`, falling back to `gemini-3.1-flash-lite` when it is overloaded (20 s timeout); Gemini thinking set to "low" (`GEMINI_THINKING`) | Unit tests + real run |
 | ASRS cloud steps | `functions/etl/asrs.py`, `/api/asrs/ingest`, `/api/asrs/embed` | Download one month into `raw/asrs/<yyyymm>/` in the Data Lake; embed that month's new reports into Cosmos, one batch per call, ADF repeats until `done` | Unit tests; real download of January 2024 (412 reports) and a real embed run against Cosmos |
-| Route network | `app/tools/route_network.py` | `query_route_network`: nonstop destinations, hubs and one-stop connections (best chance of both legs on time first) from the Gremlin graph; the agent includes it only when the graph is reachable and has route edges. Every answer names the period the edges cover (January 2024) | Unit tests; Gemini on the real graph, numbers match the Cosmos documents. With no graph the agent says the feature is not available instead of guessing |
+| Route network | `app/tools/route_network.py` | `query_route_network`: nonstop destinations, hubs and one-stop connections (best chance of both legs on time first) from the Gremlin graph; the agent includes it only when the graph is reachable and has route edges. Every answer names the period the edges cover (now January–February 2024) | Unit tests; Gemini on the real graph, numbers match the Cosmos documents. With no graph the agent says the feature is not available instead of guessing |
 | Health check | `app/agent/health.py` | The UI warns when the embedding service (local Ollama or the Azure container) is not running, is starting up, or lacks the embedding model | Unit tests + real run |
 | Agent | `app/agent/agent.py` | LangGraph agent with up to six tools (the route network, flight and weather tools are added only when their data is reachable); cites report ACNs, uses only tool data, answers in the user's language, handles follow-up questions | Unit tests + real questions in English and Chinese, follow-ups with Gemini |
 | Streamlit UI | `app/ui/streamlit_app.py` | Chat UI; cited safety reports appear as cards (ACN, month, aircraft, synopsis); each answer also shows its tool calls, arguments, results and time | Run locally |
@@ -73,7 +73,7 @@ ASRS data covers January–March 2024; route delay data covers January–Februar
 | ASRS safety reports | Cosmos `asrs_reports` | 1,291 (202401: 412, 202402: 377, 202403: 498, other: 4) | January–March 2024 | Only 203 reports name an airport; ASRS replaces the rest with "ZZZ" to protect reporters. 550 have a known aircraft family. |
 | Route delay statistics | Cosmos `route_summaries` | 1,650 documents (one per route and month; 828 routes in January) | January–February 2024 (202401–202402), between the 30 busiest US airports | Synced from `vw_route_summary` since 2026-12-03: every document has delay causes and p90 delay; 8 have no best departure hours (too few flights per hour) |
 | Flights and weather (Azure SQL) | `flightinsight-dev`: `fact_flights`, `vw_weather_impact` | 392,397 flights | January–February 2024, between the 30 busiest US airports | The prod database `flightinsight` has only the lookup tables so far, so the app reads `flightinsight-dev` (`SQL_DATABASE`), the same database the Cosmos sync reads |
-| Route network (graph) | Cosmos Gremlin `route_network` | 30 airports, 14 airlines, 828 route edges, 307 airline-airport edges | January 2024 | February is not in the graph yet |
+| Route network (graph) | Cosmos Gremlin `route_network` | 30 airports, 14 airlines, 828 route edges, 307 airline-airport edges | January–February 2024 (one edge per route for the year so far) | Reloaded from `flightinsight-dev` on 2026-12-05 with `graph/load` |
 | ASRS raw files | Data Lake `raw/asrs/<yyyymm>/asrs_<yyyymm>.csv` | 3 files (412, 379 and 500 reports) | January–March 2024 | Uploaded with the `asrs/ingest` code; ready for the ADF pipeline |
 
 Missing airports are part of ASRS's de-identification and cannot be recovered. The agent is
@@ -152,7 +152,6 @@ Three items remain on this module; two wait on other modules.
 
 | Item | Effect on this module | Who |
 | --- | --- | --- |
-| Confirm whether February 2024 should be in the graph: every route edge covers January 2024 only | Route-network answers (4a–4c) are for January only; the agent says so | Jing Yang Wang |
 | Add the SQL server's Microsoft Entra admin to the Bicep templates. It was set by hand on 2026-12-04 (Jing Chen, agreed with Jinkun Zhao) | A redeploy could remove it, and flight lookup and weather questions (3, 2b) would stop working | Jinkun Zhao |
 | Restrict the Ollama container's ingress (it is public, with no sign-in or IP rules), and keep one replica running on demo day | Anyone with the address could delete or replace the model and break report search; a cold start adds about a minute to the first question | Jinkun Zhao |
 | Install `requirements-app.txt` in CI | Agent tests are skipped in CI (they need LangChain) | Jinkun Zhao |
@@ -173,8 +172,8 @@ resources is written; deploying it waits on infrastructure.
 
 | Part | Runs in | Ready in the repo | Needs in Azure (Jinkun Zhao) |
 | --- | --- | --- | --- |
-| ASRS download | Azure Functions `/api/asrs/ingest` | Yes; in ADF `PL_ASRS_Month`, which runs inside `PL_Master_Monthly` next to BTS and NOAA (Jinkun Zhao) | Publish the ADF pipelines (the factory has none yet) and run `PL_ASRS_Month` once |
-| ASRS embedding | Azure Functions `/api/asrs/embed` | Yes; `PL_ASRS_Month` repeats the call in an Until loop until `done` | Same as above. Reports already in Cosmos are skipped, so a test run on a loaded month adds nothing |
+| ASRS download | Azure Functions `/api/asrs/ingest` | Yes; in ADF `PL_ASRS_Month`, which runs inside `PL_Master_Monthly` next to BTS and NOAA (Jinkun Zhao) | Done: pipelines published 2026-12-05; a test run for 202401 succeeded in 47 s (412 reports downloaded to `raw/asrs/202401/`) |
+| ASRS embedding | Azure Functions `/api/asrs/embed` | Yes; `PL_ASRS_Month` repeats the call in an Until loop until `done` | Done: in the same test run all 412 reports were already in Cosmos, so 0 were embedded and the loop ended after one call. A month with new reports has not been run in Azure yet |
 | Ollama + nomic-embed-text | Azure Container Apps (`ca-fi-ollama`) | **Running**; `app/docker/ollama.Dockerfile` (model built into the image). The Function App and the laptop app (`EMBEDDING_BASE_URL`) use it | Done (Jinkun Zhao). Open: ingress is public without IP rules; it scales to zero (about 1 min cold start) |
 | Streamlit + agent | Azure Container Apps (public URL) | `app/docker/app.Dockerfile`; `app/docker/compose.yaml` runs both on a laptop | A Container App with a managed identity, Cosmos data role, a SQL database user, Key Vault access for `GOOGLE_API_KEY`, sign-in limited to university accounts |
 
@@ -199,7 +198,7 @@ Other commands:
 - Download ASRS reports: `python scripts/download_asrs.py --start 2024-01 --end 2024-03 --out data/asrs_2024Q1.csv`
 - Run the tests: `pytest -q`
 - Compare the models again: `python scripts/compare_llms.py`
-- Load a new ASRS export from a laptop: `python scripts/embed_asrs.py <export.csv> --skip-existing` (in Azure, `PL_ASRS_Month` does the same once the ADF pipelines are published)
+- Load a new ASRS export from a laptop: `python scripts/embed_asrs.py <export.csv> --skip-existing` (in Azure, ADF `PL_ASRS_Month` does the same)
 
 ## AI assistant: capability status
 
@@ -218,12 +217,12 @@ sample data, waiting on data or access · Partial = works with limits.
 | 1a | Route performance | "How on time were Seattle to New York flights in January 2024?" | `get_route_delay_stats` | Works | Tested with Gemini: queries EWR, JFK and LGA, reports a combined total and says which airports were included. | — |
 | 1b | Route performance | "What departure time is most on time from Seattle to New York?" | `get_route_delay_stats` | Works | Tested with Gemini on real data: Newark 5, 6 and 12 o'clock, JFK 7, 21 and 23 o'clock, matching `route_summaries` (synced from `vw_route_summary` by Jinkun Zhao). | — |
 | 2a | Delay statistics | "Which airline had the most delays in January?" | `get_delay_breakdown` | Works | Accuracy check: Envoy Air, 17.6 min average arrival delay in January 2024, matching the Cosmos documents. | — |
-| 2b | Delay statistics | "How much longer are delays on snowy days?" | `get_weather_impact` | Ready | Reads `dbo.vw_weather_impact` (Chi Zhang's view) and compares each weather condition with clear weather; tested with Gemini on real data: in January 2024 flights leaving in snow arrived 60.6 min late on average, 53.3 min more than in clear weather; on time 37.08% vs 77.48%; cancelled 10.98%. All 30 airports together (the view has no per-airport split). | — |
+| 2b | Delay statistics | "How much longer are delays on snowy days?" | `get_weather_impact` | Works | Reads `dbo.vw_weather_impact` (Chi Zhang's view) and compares each weather condition with clear weather; tested with Gemini on real data: in January 2024 flights leaving in snow arrived 60.6 min late on average, 53.3 min more than in clear weather; on time 37.08% vs 77.48%; cancelled 10.98%. All 30 airports together (the view has no per-airport split). | — |
 | 2c | Delay statistics | "Which airport is the worst for delays, and why?" | `get_delay_breakdown` | Works | Tested with Gemini on real data: Miami in February 2024, 12.6 min, late-arriving aircraft 40.2% and airline 35.0% of delay minutes, matching the documents. | — |
 | 3 | Flight lookup | "Was AA 172 late on January 15, 2024? Why?" | `lookup_flight` | Works | Calls `dbo.fn_flight_status` (Chi Zhang, #34). Tested with Gemini on real data: Salt Lake City to Miami, left 106 min and arrived 86 min late, all 86 min caused by the airline, clear weather at both ends. A flight not in the data (AA 100) is reported as not found. | — |
-| 4a | Route network | "Where can I fly nonstop from Denver?" | `query_route_network` | Works | Tested with Gemini on the real graph: 29 nonstop destinations from Denver in January 2024, matching the Cosmos documents. | — |
-| 4b | Route network | "Which airports are the biggest hubs?" | `query_route_network` | Works | Tested with Gemini: Atlanta (11,585 departures) and Denver (10,531) lead, matching the documents. Hubs are ranked by number of nonstop destinations, then departures. | — |
-| 4c | Route network | "How do I connect from Seattle to Miami?" | `query_route_network` | Works | Tested with Gemini: nonstop 60.0% on time, 12.0 min average delay (matches the documents); best one-stop via Minneapolis-Saint Paul, 64.5% chance both legs are on time. | — |
+| 4a | Route network | "Where can I fly nonstop from Denver?" | `query_route_network` | Works | Tested with Gemini on the real graph: 29 nonstop destinations from Denver in January–February 2024 (Phoenix, Las Vegas and Salt Lake City busiest), matching the Cosmos documents. | — |
+| 4b | Route network | "Which airports are the biggest hubs?" | `query_route_network` | Works | Tested with Gemini: Atlanta (22,450 departures in January–February) and Denver (20,408) lead, matching the documents. Hubs are ranked by number of nonstop destinations, then departures. | — |
+| 4c | Route network | "How do I connect from Seattle to Miami?" | `query_route_network` | Works | Tested with Gemini: nonstop 71.19% on time, 1.31 min average delay in January–February (matches the documents); best one-stop via Phoenix, 70.61% chance both legs are on time. | — |
 | 5 | Safety reports | "What risks do crews report when flights are delayed?" | `search_safety_reports` | Works | 1,291 ASRS reports (January–March 2024) with vectors. Airport filters match few reports because ASRS removes most airport names. | — |
 | 6 | Combined question | "Was Seattle to New York on time in January, and is there a better connection?" | several tools in one answer | Works | Tested with Gemini: route stats (79.56%, 6.3 min) and one-stop connections in one answer, ending with a fair comparison with nonstop. | — |
 | 7 | City name → airport code | "Seattle" → `SEA`, "New York" → EWR, JFK, LGA | `app/names.py` + prompt | Works | The 30 airports and their cities are in the prompt; the route tool accepts city names. | — |
@@ -240,5 +239,5 @@ sample data, waiting on data or access · Partial = works with limits.
 | Works | all rows: 1a–1b, 2a–2c, 3, 4a–4c, 5–12 |
 
 Every row now works on real data. Limits to mention in the demo: route and flight data cover
-January–February 2024 and the route network January 2024, all between the 30 busiest US
-airports; weather impact is for all 30 airports together.
+January–February 2024, all between the 30 busiest US airports; the route network adds the two
+months together; weather impact is for all 30 airports together.
