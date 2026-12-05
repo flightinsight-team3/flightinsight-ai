@@ -18,7 +18,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # `streamlit run` 
 
 import streamlit as st  # noqa: E402
 
-from app.agent.agent import ask, build_agent, cited_reports  # noqa: E402
+from app.agent.agent import (  # noqa: E402
+    ask,
+    build_agent,
+    cited_reports,
+    is_busy,
+    is_daily_limit,
+)
 from app.agent.coverage import load_coverage  # noqa: E402
 from app.agent.health import check_ollama  # noqa: E402
 from app.agent.llm import PROVIDERS, default_model  # noqa: E402
@@ -105,10 +111,24 @@ if question := st.chat_input("Ask about a route, a delay, or safety reports"):
     with st.chat_message("user"):
         st.markdown(question)
     with st.chat_message("assistant"), st.spinner(f"Thinking with {model}..."):
+        busy_note = st.empty()
+
+        def show_retry(attempt: int, seconds: float) -> None:
+            busy_note.caption(f"The AI service is busy; trying again in {seconds:g} seconds...")
+
         try:
-            answer = ask(agent_for(provider, model), question, st.session_state.get("history", []))
-        except Exception as e:  # e.g. Gemini overloaded (503), Ollama not running
-            st.error(f"{type(e).__name__}: {e}")
+            answer = ask(agent_for(provider, model), question,
+                         st.session_state.get("history", []), on_retry=show_retry)  # fmt: skip
+        except Exception as e:  # still busy after the retries, or Ollama not running
+            busy_note.empty()
+            if is_daily_limit(e):
+                st.error("Today's free Gemini quota is used up for every model. It resets at "
+                         "midnight Pacific time.")  # fmt: skip
+            elif is_busy(e):
+                st.error("The AI service is busy right now (rate limit). Please ask again in a "
+                         "minute.")  # fmt: skip
+            else:
+                st.error(f"{type(e).__name__}: {e}")
             st.stop()
     st.session_state["history"] = answer.messages
     turn = {

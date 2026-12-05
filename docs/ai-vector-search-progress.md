@@ -53,7 +53,7 @@ All 19 modules are done. 249 unit tests pass and `ruff check` passes.
 | Flight lookup | `app/tools/flight_lookup.py` | `lookup_flight`: one flight on one date from `dbo.fn_flight_status`: status, times, delays, delay causes, weather at both airports. Accepts AA or American Airlines, "AA 100" or "0100" | Unit tests; Gemini on the real data (`flightinsight-dev`) |
 | Weather impact | `app/tools/weather_impact.py` | `get_weather_impact`: delays, on-time rate and cancellations by weather at the departure airport (snow, thunderstorm, fog, rain, high wind) from `dbo.vw_weather_impact`, each compared with clear weather | Unit tests; Gemini on sample data |
 | Airports and data coverage | `app/names.py`, `app/agent/coverage.py` | The 30 airports with their cities and airline names; the loaded months are read from Cosmos when the agent starts, so the prompt never goes stale | Unit tests + real data |
-| LLM selection | `app/agent/llm.py` | Switches between Gemini and a local Ollama model; default `gemini-3.5-flash-lite`, falling back to `gemini-3.1-flash-lite` when it is overloaded (20 s timeout); Gemini thinking set to "low" (`GEMINI_THINKING`) | Unit tests + real run |
+| LLM selection | `app/agent/llm.py` | Switches between Gemini and a local Ollama model; default `gemini-3.5-flash-lite`, falling back to `gemini-3.1-flash-lite`, then `gemini-3.5-flash`, when it is overloaded or rate-limited (20 s timeout; each model has its own quota). If all three are busy, the question is asked again after 10 s and then 30 s (per-minute limits), and the page says it is retrying; a used-up daily free quota is not retried, and the page says it resets at midnight Pacific time; Gemini thinking set to "low" (`GEMINI_THINKING`) | Unit tests + real run |
 | ASRS cloud steps | `functions/etl/asrs.py`, `/api/asrs/ingest`, `/api/asrs/embed` | Download one month into `raw/asrs/<yyyymm>/` in the Data Lake; embed that month's new reports into Cosmos, one batch per call, ADF repeats until `done` | Unit tests; real download of January 2024 (412 reports) and a real embed run against Cosmos |
 | Route network | `app/tools/route_network.py` | `query_route_network`: nonstop destinations, hubs and one-stop connections (best chance of both legs on time first) from the Gremlin graph; legs flown less than once a day on average (at least 5 flights) are left out of the one-stop ranking, and each path lists both legs' on-time rates. The agent includes it only when the graph is reachable and has route edges. Every answer names the period the edges cover (now January–February 2024) | Unit tests; Gemini on the real graph, numbers match the Cosmos documents. With no graph the agent says the feature is not available instead of guessing |
 | Health check | `app/agent/health.py` | The UI warns when the embedding service (local Ollama or the Azure container) is not running, is starting up, or lacks the embedding model | Unit tests + real run |
@@ -85,7 +85,7 @@ told to search again without the airport filter when a filtered search returns f
 
 ## LLM comparison
 
-We recommend Gemini as the main model and the local Ollama model as a fallback. On the same
+We recommend Gemini as the main model. The local Ollama model is not a practical fallback for answers: it took about 3 minutes per question on a laptop, and the cloud Ollama app (1 CPU, 2 GiB) cannot load `qwen2.5:7b`; it keeps serving embeddings only. On the same
 6 questions, Gemini took 23.5 seconds per question on average with every number correct;
 qwen2.5:7b took 177.6 seconds and got one answer wrong.
 

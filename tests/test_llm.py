@@ -47,3 +47,12 @@ def test_thinking_options(level, expected):
 def test_unknown_thinking_level_raises():
     with pytest.raises(ValueError, match="GEMINI_THINKING"):
         llm.thinking_options("fast")
+
+
+def test_default_fallbacks_are_two_more_models(made, monkeypatch):
+    monkeypatch.delenv("GEMINI_FALLBACK_MODELS", raising=False)
+    monkeypatch.setattr(llm, "setting", lambda name, default=None: default)
+    assert llm.fallback_llms("gemini", "gemini-3.5-flash-lite") == [
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash",
+    ]

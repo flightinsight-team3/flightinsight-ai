@@ -19,6 +19,8 @@ from app.agent.agent import (  # noqa: E402
     build_system_prompt,
     build_tools,
     cited_reports,
+    is_busy,
+    is_daily_limit,
 )
 
 
@@ -269,3 +271,60 @@ def test_schedule_tool_only_when_given_and_passes_its_arguments():
     assert out["schedule"][0]["flight"] == "B6 455"
     empty = {t.name: t for t in build_tools(schedule=lambda *a: {"schedule": []})}
     assert empty["get_flight_schedule"].invoke(args).startswith("No results")
+
+
+class BusyAgent:
+    """Raises the given errors first, then answers."""
+
+    def __init__(self, *errors):
+        self.errors, self.calls = list(errors), 0
+
+    def invoke(self, state, config):
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        return {"messages": [*state["messages"], AIMessage("DTW had the best on-time rate.")]}
+
+
+class GoogleRateLimitError(Exception):
+    pass
+
+
+def test_busy_models_are_asked_again_after_a_wait():
+    agent = BusyAgent(GoogleRateLimitError("429 RESOURCE_EXHAUSTED"),
+                      RuntimeError("503 UNAVAILABLE: high demand"))  # fmt: skip
+    waited, notes = [], []
+    answer = ask(agent, "Best airport?", waits=(5, 15), sleep=waited.append,
+                 on_retry=lambda attempt, seconds: notes.append((attempt, seconds)))  # fmt: skip
+    assert answer.text == "DTW had the best on-time rate." and agent.calls == 3
+    assert waited == [5, 15] and notes == [(1, 5), (2, 15)]
+
+
+def test_still_busy_after_the_retries_raises():
+    agent = BusyAgent(*(GoogleRateLimitError("429") for _ in range(3)))
+    with pytest.raises(GoogleRateLimitError):
+        ask(agent, "Best airport?", waits=(5, 15), sleep=lambda s: None)
+    assert agent.calls == 3
+
+
+def test_other_errors_are_not_retried():
+    agent = BusyAgent(ValueError("API key not valid"))
+    with pytest.raises(ValueError):
+        ask(agent, "Best airport?", sleep=lambda s: pytest.fail("must not wait"))
+    assert agent.calls == 1
+
+
+def test_is_busy():
+    assert is_busy(GoogleRateLimitError("quota"))
+    assert is_busy(RuntimeError("503 The model is overloaded"))
+    assert not is_busy(ValueError("API key not valid"))
+
+
+def test_a_used_up_daily_quota_is_not_retried():
+    daily = GoogleRateLimitError("429 RESOURCE_EXHAUSTED quotaId: "
+                                 "GenerateRequestsPerDayPerProjectPerModel-FreeTier")  # fmt: skip
+    agent = BusyAgent(daily)
+    with pytest.raises(GoogleRateLimitError):
+        ask(agent, "Best airport?", sleep=lambda s: pytest.fail("must not wait"))
+    assert agent.calls == 1 and is_daily_limit(daily)
+    assert not is_daily_limit(GoogleRateLimitError("GenerateRequestsPerMinutePerProjectPerModel"))
