@@ -57,14 +57,16 @@ def test_time_zones_match_the_etl_source():
 @pytest.mark.parametrize(
     "utc,airport,expected",
     [
-        ("2024-01-15T16:45:00", "SLC", "2024-01-15 09:45 MST"),
-        ("2024-07-15T16:45:00", "SLC", "2024-07-15 10:45 MDT"),  # daylight saving
-        ("2024-07-15T16:45:00", "PHX", "2024-07-15 09:45 MST"),  # Arizona has none
-        ("2024-01-16T04:30:00", "LAX", "2024-01-15 20:30 PST"),  # previous local day
-        ("2024-03-10T07:30:00", "ORD", "2024-03-10 01:30 CST"),  # an hour before the switch
-        ("2024-03-10T08:30:00", "ORD", "2024-03-10 03:30 CDT"),
+        ("2024-01-15T16:45:00", "SLC", "2024-01-15 9:45 AM MST"),
+        ("2024-07-15T16:45:00", "SLC", "2024-07-15 10:45 AM MDT"),  # daylight saving
+        ("2024-07-15T16:45:00", "PHX", "2024-07-15 9:45 AM MST"),  # Arizona has none
+        ("2024-01-16T04:30:00", "LAX", "2024-01-15 8:30 PM PST"),  # previous local day
+        ("2024-03-10T07:30:00", "ORD", "2024-03-10 1:30 AM CST"),  # an hour before the switch
+        ("2024-03-10T08:30:00", "ORD", "2024-03-10 3:30 AM CDT"),
+        ("2024-01-15T18:05:00", "ORD", "2024-01-15 12:05 PM CST"),  # noon
+        ("2024-01-16T07:56:00", "PHX", "2024-01-16 12:56 AM MST"),  # just after midnight
         (None, "ORD", None),
-        ("2024-01-15T21:00:00", "HNL", "2024-01-15 21:00 UTC"),  # not one of the 30
+        ("2024-01-15T21:00:00", "HNL", "2024-01-15 9:00 PM UTC"),  # not one of the 30
     ],
 )
 def test_local_time(utc, airport, expected):

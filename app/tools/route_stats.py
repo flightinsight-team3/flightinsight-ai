@@ -76,7 +76,9 @@ def get_city_route_stats(
     start/end: dates (2024-01-05) or months (202401), see period.parse_period.
     Whole months: {"period", "origin_airports", "dest_airports", "routes": [one document per
     route and month, with delay_causes_share and not_loaded], and, when more than one airport
-    pair is involved, "combined_by_month": flight-weighted totals and causes per month}.
+    pair is involved, "combined_by_month": flight-weighted totals and causes per month, and,
+    when more than one month is asked, "whole_period": totals for all the months together,
+    per route and per airline}.
     Other ranges: the same keys, with one entry per route for the whole range and "combined"
     instead of "combined_by_month" (fetch: SQL runner for tests)."""
     origins, dests = resolve_airports(origin), resolve_airports(dest)
@@ -92,6 +94,8 @@ def get_city_route_stats(
     result["routes"] = routes
     if len(pairs) > 1:
         result["combined_by_month"] = combine_by_month(routes)
+    if period.start_month != period.end_month and routes:
+        result["whole_period"] = combine_whole_period(routes, period.label)
     return result
 
 
@@ -170,6 +174,32 @@ def combine_by_month(routes: list[dict]) -> list[dict]:
          "delay_causes_share": _shares(causes[m]) if m in loaded else NOT_LOADED}
         for m in sorted(by_month)
     ]  # fmt: skip
+
+
+def combine_whole_period(routes: list[dict], label: str) -> dict:
+    """Totals over every month asked, so the LLM never adds months up itself: all routes
+    together, each route, and each airline (across all routes), flight-weighted."""
+    everything, causes, loaded = Sums(), {}, False
+    by_route: dict[str, Sums] = {}
+    by_airline: dict[str, Sums] = {}
+    for doc in routes:
+        everything.add(doc.get("totals") or {})
+        route = f"{doc['origin']}-{doc['dest']}" if "origin" in doc else str(doc.get("id", ""))[:7]
+        by_route.setdefault(route, Sums()).add(doc.get("totals") or {})
+        for airline in doc.get("by_airline") or []:
+            by_airline.setdefault(airline["carrier_code"], Sums()).add(airline)
+        loaded = add_causes(causes, doc.get("delay_causes_min")) or loaded
+    return {
+        "period": label,
+        "months": sorted({doc["month_key"] for doc in routes}),
+        **everything.stats(),
+        "delay_causes_share": _shares(causes) if loaded else NOT_LOADED,
+        "by_route": [{"route": key, **s.stats()} for key, s in sorted(by_route.items())],
+        "by_airline": sorted(
+            ({"carrier_code": code, **s.stats()} for code, s in by_airline.items()),
+            key=lambda a: -a["flights"],
+        ),
+    }
 
 
 def _shares(minutes: dict[str, float]) -> dict | str:

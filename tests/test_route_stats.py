@@ -140,3 +140,37 @@ def test_city_total_says_when_causes_are_not_loaded():
     lookup, _ = fake_lookup(found)
     [combined] = get_city_route_stats("SEA", "New York", 202401, lookup=lookup)["combined_by_month"]
     assert combined["delay_causes_share"] == "not loaded yet"
+
+
+def test_several_months_come_with_whole_period_totals_per_route_and_airline():
+    def month_doc(route_id, flights, completed, on_time, airlines):
+        found = doc(route_id, flights, completed, on_time, 5.0)
+        found["origin"], found["dest"] = route_id[:3], route_id[4:7]
+        found["by_airline"] = [{"carrier_code": code, "flights": n, "completed_flights": n,
+                                "on_time_rate": rate} for code, n, rate in airlines]  # fmt: skip
+        return found
+
+    lookup, _ = fake_lookup([
+        month_doc("ORD-DCA-202401", 100, 100, 0.70, [("UA", 60, 0.75), ("YX", 40, 0.625)]),
+        month_doc("ORD-DCA-202402", 50, 50, 0.90, [("UA", 50, 0.90)]),
+        month_doc("MDW-DCA-202402", 20, 20, 0.50, [("WN", 20, 0.50)]),
+    ])  # fmt: skip
+    result = get_city_route_stats("Chicago", "DCA", 202401, 202402, lookup=lookup)
+
+    whole = result["whole_period"]
+    assert whole["period"] == "January–February 2024" and whole["months"] == [202401, 202402]
+    assert whole["flights"] == 170
+    assert whole["on_time_rate"] == round((70 + 45 + 10) / 170, 4)
+    assert [(r["route"], r["flights"]) for r in whole["by_route"]] == [
+        ("MDW-DCA", 20),
+        ("ORD-DCA", 150),
+    ]
+    airlines = {a["carrier_code"]: a for a in whole["by_airline"]}
+    assert airlines["UA"]["flights"] == 110
+    assert airlines["UA"]["on_time_rate"] == round((60 * 0.75 + 50 * 0.9) / 110, 4)
+    assert [a["carrier_code"] for a in whole["by_airline"]] == ["UA", "YX", "WN"]
+
+
+def test_one_month_has_no_whole_period():
+    lookup, _ = fake_lookup([doc("ATL-ORD-202401", 425, 413, 0.7724, 12.9)])
+    assert "whole_period" not in get_city_route_stats("ATL", "ORD", 202401, lookup=lookup)
