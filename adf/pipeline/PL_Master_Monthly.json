@@ -49,6 +49,25 @@
 				}
 			},
 			{
+				"name": "Run_ASRS",
+				"type": "ExecutePipeline",
+				"dependsOn": [],
+				"userProperties": [],
+				"typeProperties": {
+					"pipeline": {
+						"referenceName": "PL_ASRS_Month",
+						"type": "PipelineReference"
+					},
+					"waitOnCompletion": true,
+					"parameters": {
+						"month_key": {
+							"value": "@pipeline().parameters.month_key",
+							"type": "Expression"
+						}
+					}
+				}
+			},
+			{
 				"name": "Run_Load_Star",
 				"type": "ExecutePipeline",
 				"dependsOn": [

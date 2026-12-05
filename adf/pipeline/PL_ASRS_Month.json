@@ -1,0 +1,106 @@
+{
+	"name": "PL_ASRS_Month",
+	"properties": {
+		"activities": [
+			{
+				"name": "ASRS_Ingest",
+				"type": "AzureFunctionActivity",
+				"dependsOn": [],
+				"policy": {
+					"timeout": "0.12:00:00",
+					"retry": 2,
+					"retryIntervalInSeconds": 60,
+					"secureOutput": false,
+					"secureInput": false
+				},
+				"userProperties": [],
+				"typeProperties": {
+					"functionName": "asrs/ingest",
+					"body": "{\"month_key\": @{pipeline().parameters.month_key}, \"run_id\": \"@{pipeline().RunId}\"}",
+					"method": "POST"
+				},
+				"linkedServiceName": {
+					"referenceName": "LS_FunctionApp",
+					"type": "LinkedServiceReference"
+				}
+			},
+			{
+				"name": "Until_Embed_Done",
+				"type": "Until",
+				"dependsOn": [
+					{
+						"activity": "ASRS_Ingest",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"userProperties": [],
+				"typeProperties": {
+					"expression": {
+						"value": "@equals(variables('embed_done'), true)",
+						"type": "Expression"
+					},
+					"activities": [
+						{
+							"name": "ASRS_Embed",
+							"type": "AzureFunctionActivity",
+							"dependsOn": [],
+							"policy": {
+								"timeout": "0.12:00:00",
+								"retry": 2,
+								"retryIntervalInSeconds": 60,
+								"secureOutput": false,
+								"secureInput": false
+							},
+							"userProperties": [],
+							"typeProperties": {
+								"functionName": "asrs/embed",
+								"body": "{\"month_key\": @{pipeline().parameters.month_key}, \"run_id\": \"@{pipeline().RunId}\"}",
+								"method": "POST"
+							},
+							"linkedServiceName": {
+								"referenceName": "LS_FunctionApp",
+								"type": "LinkedServiceReference"
+							}
+						},
+						{
+							"name": "Set_Embed_Done",
+							"type": "SetVariable",
+							"dependsOn": [
+								{
+									"activity": "ASRS_Embed",
+									"dependencyConditions": [
+										"Succeeded"
+									]
+								}
+							],
+							"userProperties": [],
+							"typeProperties": {
+								"variableName": "embed_done",
+								"value": {
+									"value": "@activity('ASRS_Embed').output.done",
+									"type": "Expression"
+								}
+							}
+						}
+					],
+					"timeout": "0.08:00:00"
+				}
+			}
+		],
+		"parameters": {
+			"month_key": {
+				"type": "string",
+				"defaultValue": "202401"
+			}
+		},
+		"variables": {
+			"embed_done": {
+				"type": "Boolean",
+				"defaultValue": false
+			}
+		},
+		"annotations": []
+	}
+}
