@@ -15,6 +15,7 @@ flowchart TB
     ADF[Data Factory<br/>orchestration]
     FN[Azure Functions<br/>Python ETL]
     OLLAMA[Container App<br/>Ollama embeddings]
+    BOT[Container App<br/>LangChain + Streamlit]
     LAKE[(Data Lake<br/>raw / clean)]
     SQL[(Azure SQL · Canada Central<br/>staging → star schema → views)]
     KV[Key Vault]
@@ -23,7 +24,7 @@ flowchart TB
   end
 
   BI[Power BI]
-  BOT[LangChain + Streamlit<br/>later]
+  USER[Browser]
 
   BTS & NOAA & REF & ASRS --> FN
   ADF -- calls --> FN
@@ -34,8 +35,10 @@ flowchart TB
   FN -- asrs/embed --> OLLAMA
   FN -- asrs/embed --> DOCS
   SQL --> BI
-  DOCS & G --> BOT
-  KV -. secrets .- FN & ADF
+  DOCS & G & SQL --> BOT
+  BOT -- EMBEDDING_BASE_URL --> OLLAMA
+  USER --> BOT
+  KV -. secrets .- FN & ADF & BOT
 ```
 
 ## Monthly pipeline (one ADF run per month_key)
@@ -68,4 +71,5 @@ flowchart TB
 | ADF published via GitHub Actions (`deploy-adf.yml`), not ADF Studio's manual Publish button | Same ARM template either way; running it through CI/CD means no `adf_publish` branch to babysit and no dependency on one person having ADF Studio open |
 | One `PL_Master_Monthly` pipeline chaining ingest → load → `cosmos/sync` (+ `PL_ASRS_Month` in parallel), triggered manually per month | The data is a historical backfill with no fixed monthly cadence yet; a schedule trigger can be added later once runs are no longer ad hoc |
 | ASRS embeddings run through ADF + a Container App (Ollama), not a one-off laptop script | Keeps the backfill reproducible and triggerable the same way as every other source, instead of depending on one person's machine |
-| Ollama in a Container App with external ingress, admin-credential ACR pull | The Function App isn't in the same Container Apps environment, so a private-only setup needs a custom VNet; Ollama only serves embeddings (no sensitive data), so that's deferred. Admin credentials, not managed identity, because this subscription's default "Express" Container Apps environment currently can't authenticate a registry pull at all (neither works) until the environment is switched to `WorkloadProfiles` mode |
+| Ollama in a Container App with external ingress, admin-credential ACR pull, no ingress IP restriction | The Function App isn't in the same Container Apps environment, so a private-only setup needs a custom VNet; Ollama only serves embeddings (no sensitive data), so that's deferred. Admin credentials, not managed identity, because this subscription's default "Express" Container Apps environment currently can't authenticate a registry pull at all (neither works) until the environment is switched to `WorkloadProfiles` mode. No IP allowlist either: the Function App (Flex Consumption) and the Streamlit app have no fixed outbound IP to allow, so a real restriction needs the same VNet work. Mitigated instead by the image having no volume -- the model is baked into every fresh container, so anyone calling `/api/delete` only breaks the *current* replica, which self-heals the next time Ollama scales to zero (`ollamaMinReplicas: 0`); the only real exposure window is while `ollamaMinReplicas` is bumped to 1 for a demo |
+| The Streamlit chat app is a second Container App in the same environment, with its own managed identity (Cosmos NoSQL Data Reader, `db_datareader` in `flightinsight-dev` granted with T-SQL) instead of stored keys; `GOOGLE_API_KEY` and the Cosmos Gremlin key come from Key Vault as Container Apps secret references | Same reasoning as the Function App's managed identity everywhere else; the app only reads data, so it gets the read-only Cosmos role, not the Function App's read/write one |
