@@ -117,6 +117,9 @@ resource ollama 'Microsoft.App/containerApps@2026-07-01' = {
   tags: tags
   properties: {
     environmentId: environment.id
+    // Pinned explicitly: left out, a redeploy's what-if shows the RP dropping it, since this
+    // environment (unlike a plain Consumption-only one) has named workload profiles.
+    workloadProfileName: 'Consumption'
     configuration: {
       ingress: {
         external: true
@@ -163,6 +166,7 @@ resource app 'Microsoft.App/containerApps@2026-07-01' = {
   identity: { type: 'SystemAssigned' }
   properties: {
     environmentId: environment.id
+    workloadProfileName: 'Consumption'
     configuration: {
       ingress: {
         external: true
