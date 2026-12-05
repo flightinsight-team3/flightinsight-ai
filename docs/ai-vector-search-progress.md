@@ -175,10 +175,13 @@ resources is written; deploying it waits on infrastructure.
 | ASRS download | Azure Functions `/api/asrs/ingest` | Yes; in ADF `PL_ASRS_Month`, which runs inside `PL_Master_Monthly` next to BTS and NOAA (Jinkun Zhao) | Done: pipelines published 2026-12-05; a test run for 202401 succeeded in 47 s (412 reports downloaded to `raw/asrs/202401/`) |
 | ASRS embedding | Azure Functions `/api/asrs/embed` | Yes; `PL_ASRS_Month` repeats the call in an Until loop until `done` | Done: in the same test run all 412 reports were already in Cosmos, so 0 were embedded and the loop ended after one call. A month with new reports has not been run in Azure yet |
 | Ollama + nomic-embed-text | Azure Container Apps (`ca-fi-ollama`) | **Running**; `app/docker/ollama.Dockerfile` (model built into the image). The Function App and the laptop app (`EMBEDDING_BASE_URL`) use it | Done (Jinkun Zhao). Open: ingress is public without IP rules; it scales to zero (about 1 min cold start) |
-| Streamlit + agent | Azure Container Apps (public URL) | `app/docker/app.Dockerfile`; `app/docker/compose.yaml` runs both on a laptop | A Container App with a managed identity, Cosmos data role, a SQL database user, Key Vault access for `GOOGLE_API_KEY`, sign-in limited to university accounts |
+| Streamlit + agent | Azure Container Apps (public URL) | **Image built, tested and pushed** to the team registry as `flightinsight-app:latest` (also tagged `2026-12-05`); `app/docker/app.Dockerfile` now installs the SQL Server ODBC driver | A Container App from that image with a managed identity, Cosmos data role, Gremlin read-only key and `GOOGLE_API_KEY` from Key Vault, a `db_datareader` user in `flightinsight-dev`, `EMBEDDING_BASE_URL` set to the Ollama container, sign-in limited to university accounts (Jinkun Zhao) |
 
-The images are written but not yet built and tested locally. The app image does not install
-the SQL Server ODBC driver yet; it is needed for the flight and weather tools.
+The app image was tested on a laptop on 2026-12-05, with short-lived tokens from `az login`
+standing in for the managed identity: the ODBC driver loads, the Streamlit server answers, and
+the agent answered a flight lookup (Azure SQL), a safety-report question (Cosmos + the Ollama
+container) and a connection question (Gremlin) correctly. `az acr build` is blocked on this
+subscription, so images are built locally and pushed with `docker push`.
 
 ## How to run
 
