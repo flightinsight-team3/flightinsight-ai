@@ -34,6 +34,16 @@ def test_nonstop_destinations_busiest_first():
     assert result["period"] == "January 2024"
 
 
+def test_nonstop_from_a_city_counts_each_destination_once():
+    result = ask("nonstop", "New York")  # JFK and LGA both fly to MIA
+    assert result["origin_airports"] == ["EWR", "JFK", "LGA"]
+    assert result["destinations_total"] == 1
+    [mia] = result["destinations"]
+    assert mia["dest"] == "MIA" and mia["flights"] == 220
+    assert [leg["origin"] for leg in mia["from"]] == ["LGA", "JFK"]  # busiest first
+    assert mia["from"][0]["on_time_rate"] == 0.60
+
+
 def test_hubs_rank_by_destinations_then_departures():
     result = ask("hubs", top_n=2)
     # SEA has 3 destinations; the rest have 1 each, so departures break the tie (ORD 250).

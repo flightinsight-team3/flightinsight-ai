@@ -60,7 +60,8 @@ TIME_ZONES: dict[str, str] = {
 
 
 def local_time(utc: str | datetime | None, airport: str) -> str | None:
-    """A UTC time as the airport's local time with its zone: "2024-01-15 09:45 MST".
+    """A UTC time as the airport's local time with its zone, on a 12-hour clock so the answer
+    can quote it as is: "2024-01-15 9:45 AM MST" (a bare "16:37" was once quoted as "4:37").
     Daylight saving is handled by zoneinfo (MDT in summer). None stays None; an airport outside
     the 30 keeps UTC, labelled as such."""
     if utc in (None, ""):
@@ -70,9 +71,15 @@ def local_time(utc: str | datetime | None, airport: str) -> str | None:
         moment = moment.replace(tzinfo=UTC)
     zone = TIME_ZONES.get(str(airport or "").upper())
     if zone is None:
-        return f"{moment.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
+        return f"{_clock(moment.astimezone(UTC))} UTC"
     local = moment.astimezone(ZoneInfo(zone))
-    return f"{local:%Y-%m-%d %H:%M} {local.tzname()}"
+    return f"{_clock(local)} {local.tzname()}"
+
+
+def _clock(moment: datetime) -> str:
+    """ "2024-01-15 9:45 AM", "2024-01-16 12:56 AM", "2024-01-15 12:05 PM"."""
+    hour = moment.hour % 12 or 12
+    return f"{moment:%Y-%m-%d} {hour}:{moment:%M} {'AM' if moment.hour < 12 else 'PM'}"
 
 
 # Other ways people name a city -> the city as written in AIRPORTS

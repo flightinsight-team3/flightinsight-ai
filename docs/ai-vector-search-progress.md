@@ -169,6 +169,35 @@ retries.
 | 22 | Where could I fly nonstop from Denver between February 1 and 7, 2024? | Days + graph: number of destinations (or every one listed) and the busiest |
 | 23 | What risks do pilots report when flights are delayed? | Cites at least one ASRS report from the search |
 
+### Exploratory test
+
+On 2026-12-05, three test agents asked 37 free-form questions on real data. The questions
+covered route statistics, rankings, any dates, single flights, weather, the route network,
+safety reports, follow-ups, Chinese questions, out-of-scope requests and attempts to get
+invented numbers. There were no crashes, no invented numbers and no invented report numbers
+(all 13 cited ACNs were in the search results). Every number the agents checked against
+their own SQL matched, except the issues below, which are now fixed:
+
+| Problem | Cause | Fix |
+| --- | --- | --- |
+| "Nonstop from New York" said 72 destinations; there are 27 | The tool counted each airport's route to the same city separately | `nonstop` returns one row per destination, with each New York airport's route under `from` |
+| January–February totals per airline slightly off (85.0% for 87.5%) | Only per-month results came back, so the model added months itself | `get_city_route_stats` adds `whole_period`: all months together, per route and per airline |
+| "16:37 EST" quoted as "4:37 EST" | 24-hour times | Local times are on a 12-hour clock: "4:37 PM EST" |
+| No ORD safety reports found | The search did not use the airport filter | Prompt: search with `airport_code` when the question names an airport |
+| "Best time to leave Denver" answered from one route | Best hours exist only per route | Prompt: say so and ask for the destination |
+| A nonstop better than every connection was left out | — | Prompt: mention the direct route first |
+| General claims, "frequently" from one report, safety and flight periods merged, vague questions answered from general knowledge | — | Prompt rules for each |
+
+After the fixes, the accuracy check passed 23 of 23 again (1.8 to 11.9 s per question). The
+first run after the fixes missed question 13: the model took the New York on-time rates from
+the network tool's direct routes and skipped the combined total. The prompt now says to use
+the route statistics tool for on-time questions, and to call both tools when a question asks
+about on-time performance and connections.
+
+Known limits: weather impact has no per-airport split, because `vw_weather_impact` has none.
+When two Gemini models both return 429 at the same moment, the question fails, and asking
+again works.
+
 ## Remaining work
 
 Three items remain on this module; two wait on other modules.

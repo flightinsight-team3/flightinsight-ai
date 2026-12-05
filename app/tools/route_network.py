@@ -276,8 +276,23 @@ def _as_stats(s: Sums) -> dict:
 
 
 def nonstop(origins: list[str], edges: list[Edge]) -> list[dict]:
-    """Nonstop destinations from any of the origin airports, busiest first."""
-    rows = [_leg(e) for e in edges if e.origin in origins and e.dest not in origins]
+    """Nonstop destinations from any of the origin airports, one row per destination, busiest
+    first. From a city with several airports (New York) a destination served from two of them
+    is still one destination: its row has the total flights and, under "from", each airport's
+    route with its own on-time rate (rates of different routes are not averaged here)."""
+    legs: dict[str, list[Edge]] = {}
+    for e in edges:
+        if e.origin in origins and e.dest not in origins:
+            legs.setdefault(e.dest, []).append(e)
+    rows = []
+    for dest, found in legs.items():
+        if len(origins) == 1:
+            rows.append(_leg(found[0]))
+            continue
+        found.sort(key=lambda e: -e.flights)
+        rows.append({"dest": dest, "dest_name": _name(dest),
+                     "flights": sum(e.flights for e in found),
+                     "from": [_leg(e) for e in found]})  # fmt: skip
     return sorted(rows, key=lambda r: -r["flights"])
 
 
