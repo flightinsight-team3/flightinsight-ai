@@ -80,6 +80,9 @@ def test_city_with_several_airports_queries_each_pair_and_combines():
     assert combined["on_time_rate"] == round((180 * 0.8 + 100 * 0.6) / 280, 4)
     assert combined["avg_arr_delay_min"] == round((180 * 10 + 100 * 30) / 280, 1)
     assert combined["cancel_rate"] == round(6 / 286, 4)
+    whole = result["whole_period"]  # one month, several airports: still one total to quote
+    assert whole["flights"] == 286 and whole["months"] == [202401]
+    assert [r["route"] for r in whole["by_route"]] == ["SEA-EWR", "SEA-JFK"]
 
 
 def test_single_airport_pair_has_no_combined_total():
@@ -171,6 +174,6 @@ def test_several_months_come_with_whole_period_totals_per_route_and_airline():
     assert [a["carrier_code"] for a in whole["by_airline"]] == ["UA", "YX", "WN"]
 
 
-def test_one_month_has_no_whole_period():
+def test_one_month_of_one_route_has_no_whole_period():
     lookup, _ = fake_lookup([doc("ATL-ORD-202401", 425, 413, 0.7724, 12.9)])
     assert "whole_period" not in get_city_route_stats("ATL", "ORD", 202401, lookup=lookup)

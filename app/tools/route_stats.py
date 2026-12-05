@@ -77,10 +77,11 @@ def get_city_route_stats(
     Whole months: {"period", "origin_airports", "dest_airports", "routes": [one document per
     route and month, with delay_causes_share and not_loaded], and, when more than one airport
     pair is involved, "combined_by_month": flight-weighted totals and causes per month, and,
-    when more than one month is asked, "whole_period": totals for all the months together,
-    per route and per airline}.
+    when more than one month or more than one airport pair is involved, "whole_period": totals
+    for everything asked, per route and per airline (so the LLM never adds airlines up)}.
     Other ranges: the same keys, with one entry per route for the whole range and "combined"
-    instead of "combined_by_month" (fetch: SQL runner for tests)."""
+    (totals and by_airline across the routes) instead of "combined_by_month" and
+    "whole_period" (fetch: SQL runner for tests)."""
     origins, dests = resolve_airports(origin), resolve_airports(dest)
     pairs = [(o, d) for o in origins for d in dests if o != d]
     if not pairs:
@@ -94,7 +95,7 @@ def get_city_route_stats(
     result["routes"] = routes
     if len(pairs) > 1:
         result["combined_by_month"] = combine_by_month(routes)
-    if period.start_month != period.end_month and routes:
+    if (period.start_month != period.end_month or len(pairs) > 1) and routes:
         result["whole_period"] = combine_whole_period(routes, period.label)
     return result
 
@@ -105,6 +106,7 @@ def _routes_by_dates(period: Period, pairs: list[tuple[str, str]], fetch) -> dic
     dests = sorted({d for _, d in pairs})
     found = flight_stats.route_stats(period, origins, dests, fetch=fetch)
     routes, everything, causes = [], Sums(), {key: 0.0 for key in CAUSES}
+    by_airline: dict[str, Sums] = {}
     for (o, d), route in sorted(found["routes"].items()):
         if (o, d) not in pairs:
             continue
@@ -112,6 +114,7 @@ def _routes_by_dates(period: Period, pairs: list[tuple[str, str]], fetch) -> dic
         for airline in route["by_airline"]:
             totals.add(airline)
             everything.add(airline)
+            by_airline.setdefault(airline["carrier_code"], Sums()).add(airline)
         add_causes(causes, route["delay_causes_min"])
         p90 = route.get("p90_arr_delay_min")
         routes.append(describe({
@@ -124,8 +127,14 @@ def _routes_by_dates(period: Period, pairs: list[tuple[str, str]], fetch) -> dic
         }))  # fmt: skip
     result: dict = {"routes": routes}
     if len(pairs) > 1 and routes:
-        result["combined"] = {"routes": [r["id"] for r in routes], **everything.stats(),
-                              "delay_causes_share": _shares(causes)}  # fmt: skip
+        result["combined"] = {
+            "routes": [r["id"] for r in routes], **everything.stats(),
+            "delay_causes_share": _shares(causes),
+            "by_airline": sorted(
+                ({"carrier_code": code, **s.stats()} for code, s in by_airline.items()),
+                key=lambda a: -a["flights"],
+            ),
+        }  # fmt: skip
     note = coverage_note(period, *found["dates"])
     if note and routes:
         result["data_note"] = note

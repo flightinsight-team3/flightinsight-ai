@@ -8,7 +8,13 @@ from decimal import Decimal
 import pytest
 
 from app import sql
-from app.tools.flight_lookup import airline_code, flight, lookup_flight, parse_date
+from app.tools.flight_lookup import (
+    airline_code,
+    flight,
+    lookup_flight,
+    parse_date,
+    weather_category,
+)
 
 ROW = {
     "flight_id": 1, "full_date": date(2024, 1, 15), "carrier_code": "AA",
@@ -70,7 +76,8 @@ def test_runs_the_function_with_parameters_and_groups_the_row():
     assert "times_utc" not in leg
     assert leg["delay_causes_min"] == {"airline": 20, "air_traffic_system": 15}
     assert leg["weather"]["origin"] == {"temperature_f": 28.4, "wind_speed_mph": 17.0,
-                                        "visibility_mi": 2.5, "conditions": "-SN"}  # fmt: skip
+                                        "visibility_mi": 2.5, "conditions": "-SN",
+                                        "category": "Snow"}  # fmt: skip
     assert "cancellation_reason" not in leg
 
 
@@ -235,3 +242,19 @@ def test_other_errors_are_not_retried():
     with pytest.raises(RuntimeError, match="18456"):
         sql.retry_while_waking(open_once, RuntimeError, wait=90, sleep=clock.sleep, clock=clock)
     assert len(calls) == 1 and clock.now == 0
+
+
+@pytest.mark.parametrize(
+    ("weather", "visibility", "wind", "category"),
+    [
+        (None, 10.0, 26, "High wind"),  # clear sky, but 26 mph is high wind (vw_weather_impact)
+        (None, 10.0, 24, "Clear / other"),
+        ("-SN BR", 2.0, 30, "Snow"),  # snow wins over wind, as in the view's CASE
+        ("TSRA", 3.0, 5, "Thunderstorm"),
+        ("BR", 0.5, 5, "Fog / low visibility"),
+        ("-RA", 5.0, 5, "Rain"),
+        (None, None, None, "No observation"),
+    ],
+)
+def test_weather_category_follows_the_weather_impact_view(weather, visibility, wind, category):
+    assert weather_category(weather, visibility, wind) == category

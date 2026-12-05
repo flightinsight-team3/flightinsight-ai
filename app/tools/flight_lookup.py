@@ -7,6 +7,11 @@ is easy to read. The database keeps times in UTC (to match flights with hourly w
 tool shows each one in the local time of its airport, with the zone ("2024-01-15 09:45 MST"):
 departures at the origin, arrivals at the destination. The LLM gets no UTC times, so it never
 converts time zones itself.
+
+Each airport's weather also gets a "category" (snow, thunderstorm, fog / low visibility, rain,
+high wind, clear / other), by the rule of dbo.vw_weather_impact, so the LLM never judges raw
+readings itself (26 mph wind is "High wind", not clear). fn_flight_status has no wind gusts,
+so only the wind speed part of the high-wind rule applies.
 """
 
 from __future__ import annotations
@@ -33,6 +38,35 @@ WEATHER_COLUMNS = {
     "visibility_mi": "visibility_mi",
     "present_weather": "conditions",
 }
+
+
+def weather_category(present_weather, visibility_mi, wind_speed_mph) -> str:
+    """The weather category of dbo.vw_weather_impact (its CASE, without gusts):
+    "No observation" when nothing was recorded."""
+    codes = str(present_weather or "")
+    if present_weather is None and visibility_mi is None and wind_speed_mph is None:
+        return "No observation"
+    if "SN" in codes:
+        return "Snow"
+    if "TS" in codes:
+        return "Thunderstorm"
+    if "FG" in codes or (visibility_mi is not None and visibility_mi < 1):
+        return "Fog / low visibility"
+    if "RA" in codes or "DZ" in codes:
+        return "Rain"
+    if wind_speed_mph is not None and wind_speed_mph >= 25:
+        return "High wind"
+    return "Clear / other"
+
+
+def _weather(row: dict, side: str) -> dict:
+    found = {name: row.get(f"{side}_{col}") for col, name in WEATHER_COLUMNS.items()}
+    found["category"] = weather_category(
+        row.get(f"{side}_present_weather"),
+        row.get(f"{side}_visibility_mi"),
+        row.get(f"{side}_wind_speed_mph"),
+    )
+    return found
 
 
 def lookup_flight(
@@ -74,10 +108,7 @@ def leg(row: dict) -> dict:
         "departure_delay_min": row.get("dep_delay_min"),
         "arrival_delay_min": row.get("arr_delay_min"),
         "delay_causes_min": causes or None,
-        "weather": {
-            side: {name: row.get(f"{side}_{col}") for col, name in WEATHER_COLUMNS.items()}
-            for side in ("origin", "dest")
-        },
+        "weather": {side: _weather(row, side) for side in ("origin", "dest")},
     }
     if row.get("cancellation_reason"):
         result["cancellation_reason"] = row["cancellation_reason"]

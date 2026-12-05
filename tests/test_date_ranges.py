@@ -5,6 +5,7 @@ import pytest
 
 from app.tools import flight_stats
 from app.tools.delay_breakdown import get_delay_breakdown
+from app.tools.period import parse_period
 from app.tools.route_network import Edge, query_route_network
 from app.tools.route_stats import get_city_route_stats
 from app.tools.weather_impact import DATES_QUERY, QUERY, get_weather_impact
@@ -87,6 +88,8 @@ def test_route_stats_for_days_come_from_sql():
     combined = result["combined"]
     assert combined["flights"] == 42 and combined["on_time_rate"] == round(31 / 40, 4)
     assert combined["delay_causes_share"]["weather"] == 0.25
+    airlines = {a["carrier_code"]: a["flights"] for a in combined["by_airline"]}
+    assert sum(airlines.values()) == 42  # each airline added up across both routes
     assert "data_note" not in result
 
 
@@ -272,3 +275,21 @@ def test_network_without_dates_keeps_the_graph_numbers():
 def test_bad_dates_raise_before_any_query(start):
     with pytest.raises(ValueError, match="start must be"):
         query_route_network("hubs", start=start, edges=EDGES, fetch=no_cosmos)
+
+
+def test_route_airlines_lists_each_route_busiest_first_and_counts_days():
+    seen = []
+
+    def fetch(queries):
+        seen.extend(queries)
+        return [[
+            {"origin": "BOS", "dest": "DCA", "carrier_code": "AA", "flights": 27,
+             "first_date_key": 20240115, "last_date_key": 20240121},
+            {"origin": "BOS", "dest": "DCA", "carrier_code": "B6", "flights": 77,
+             "first_date_key": 20240115, "last_date_key": 20240121},
+        ]]  # fmt: skip
+
+    found = flight_stats.route_airlines(parse_period("2024-01-15", "2024-01-21"), ["BOS"],
+                                        ["DCA", "LGA"], fetch=fetch)  # fmt: skip
+    assert seen[0][1] == (20240115, 20240121, "BOS", "DCA", "LGA")
+    assert found == {"airlines": {("BOS", "DCA"): [("B6", 77), ("AA", 27)]}, "days": 7}

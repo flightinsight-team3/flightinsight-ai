@@ -98,6 +98,7 @@ def get_delay_breakdown(
         "period": period.label,
         **extra,
         "groups_compared": len(rows),
+        "shown": min(top_n, len(rows)),  # when less than groups_compared, say "top N of M"
         "min_flights": min_flights,
         "scope": "flights between the 30 busiest US airports",
         "delay_causes": _causes_note(by, causes),

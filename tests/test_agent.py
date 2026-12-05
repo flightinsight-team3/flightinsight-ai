@@ -221,19 +221,23 @@ def test_prompt_and_tools_follow_the_flight_status(monkeypatch):
     off = {**base, "flights": "not configured"}
     assert "- lookup_flight:" in build_system_prompt(ready)
     assert "- get_weather_impact:" in build_system_prompt(ready)
-    assert "no flight lookup or weather tools yet" in build_system_prompt(off)
+    assert "- get_flight_schedule:" in build_system_prompt(ready)
+    assert "no flight lookup, schedule or weather tools yet" in build_system_prompt(off)
 
     seen = []
     real_build_tools = agent_module.build_tools
 
     def recording_build_tools(**kwargs):
-        seen.append((kwargs.get("flight_lookup"), kwargs.get("weather_impact")))
+        seen.append((kwargs.get("flight_lookup"), kwargs.get("weather_impact"),
+                     kwargs.get("schedule")))  # fmt: skip
         return real_build_tools(**kwargs)
 
     monkeypatch.setattr(agent_module, "build_tools", recording_build_tools)
     for coverage in (off, ready):
         build_agent(llm=ScriptedModel(messages=iter([AIMessage("ok")])), coverage=coverage)
-    assert seen == [(None, None), (agent_module.lookup_flight, agent_module.get_weather_impact)]
+    assert seen == [(None, None, None), (agent_module.lookup_flight,
+                                         agent_module.get_weather_impact,
+                                         agent_module.get_flight_schedule)]  # fmt: skip
 
 
 def test_weather_tool_only_when_given():
@@ -248,3 +252,20 @@ def test_weather_tool_only_when_given():
     with_weather = {t.name: t for t in build_tools(weather_impact=fake_weather)}
     out = json.loads(with_weather["get_weather_impact"].invoke({"start": "202401"}))
     assert calls == [("202401", None)] and out["conditions"][0]["condition"] == "Snow"
+
+
+def test_schedule_tool_only_when_given_and_passes_its_arguments():
+    assert "get_flight_schedule" not in {t.name for t in build_tools()}
+    calls = []
+
+    def fake_schedule(origin, dest, start, end, airline):
+        calls.append((origin, dest, start, end, airline))
+        return {"period": "January 15–21, 2024", "schedule": [{"flight": "B6 455"}]}
+
+    tools = {t.name: t for t in build_tools(schedule=fake_schedule)}
+    args = {"origin": "Boston", "dest": "DCA", "start": "2024-01-15", "end": "2024-01-21"}
+    out = json.loads(tools["get_flight_schedule"].invoke(args))
+    assert calls == [("Boston", "DCA", "2024-01-15", "2024-01-21", None)]
+    assert out["schedule"][0]["flight"] == "B6 455"
+    empty = {t.name: t for t in build_tools(schedule=lambda *a: {"schedule": []})}
+    assert empty["get_flight_schedule"].invoke(args).startswith("No results")

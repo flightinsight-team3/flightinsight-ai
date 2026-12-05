@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
-from app.names import AIRPORTS, resolve_airports
+from app.names import AIRPORTS, airline_name, resolve_airports
 from app.tools import flight_stats
 from app.tools.period import Period, coverage_note, parse_period
 from app.tools.stats import Sums
@@ -169,11 +169,16 @@ def query_route_network(
     edges: list[Edge] | None = None,
     container=None,
     fetch=None,
+    airlines: Callable[..., dict] | None = None,
 ) -> dict:
     """kind = "nonstop" (needs origin), "hubs", or "connections" (needs origin and dest).
 
     Cities with several airports (New York) count all of them. start/end (optional): dates
-    (2024-01-05) or months (202401); without them every loaded month counts."""
+    (2024-01-05) or months (202401); without them every loaded month counts.
+
+    Nonstop and direct rows and connection legs also get the airlines that flew them and
+    flights_per_day, from Azure SQL (airlines: flight_stats.route_airlines or a fake; by default
+    only when the graph is read live, so tests that pass edges need no database)."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}, got {kind!r}")
     if not isinstance(top_n, int) or not 1 <= top_n <= MAX_TOP_N:
@@ -181,6 +186,8 @@ def query_route_network(
     asked = parse_period(start, end) if start not in (None, "") else None
     if edges is None:
         edges = load_edges()
+        airlines = airlines or flight_stats.route_airlines
+    dates = asked or _edges_period(edges)
     extra: dict = {}
     if asked is None:
         covered = period(edges)
@@ -190,7 +197,48 @@ def query_route_network(
         if note and edges:
             extra["data_note"] = note
     result = _answer(kind, origin, dest, top_n, edges, covered)
+    if airlines is not None and dates is not None and kind != "hubs":
+        add_airlines(result, dates, airlines, fetch)
     return result | extra
+
+
+def add_airlines(result: dict, dates: Period, airlines: Callable[..., dict], fetch) -> None:
+    """Airline names (busiest first) and flights_per_day on every route row of the result.
+    If the database cannot be read, the answer goes on without them and says so."""
+    rows = [*result.get("destinations", []), *result.get("direct", [])]
+    rows += [leg for path in result.get("one_stop", []) for leg in path["legs"]]
+    legs = [r for row in rows for r in row.get("from", [row])]
+    if not legs:
+        return
+    try:
+        found = airlines(dates, sorted({r["origin"] for r in legs}),
+                         sorted({r["dest"] for r in legs}), fetch=fetch)  # fmt: skip
+    except Exception as e:  # SQL paused or unreachable: the network answer still stands
+        result["airlines_note"] = f"airlines not available right now ({type(e).__name__})"
+        return
+    days = found["days"]
+    for row in rows:
+        codes: dict[str, int] = {}
+        for leg in row.get("from", [row]):
+            flown = found["airlines"].get((leg["origin"], leg["dest"]), [])
+            leg["airlines"] = [airline_name(code) for code, _ in flown]
+            for code, flights in flown:
+                codes[code] = codes.get(code, 0) + flights
+            if days:
+                leg["flights_per_day"] = round(leg["flights"] / days, 1)
+        if "from" in row:
+            row["airlines"] = [airline_name(c) for c in sorted(codes, key=lambda c: -codes[c])]
+            if days:
+                row["flights_per_day"] = round(row["flights"] / days, 1)
+
+
+def _edges_period(edges: list[Edge]) -> Period | None:
+    """The dates the edges cover, for the airline lookup when no dates were asked."""
+    firsts = [e.first_date for e in edges if e.first_date]
+    lasts = [e.last_date for e in edges if e.last_date]
+    if not firsts or not lasts:
+        return None
+    return Period(_as_date(min(firsts)), _as_date(max(lasts)))
 
 
 def _answer(kind, origin, dest, top_n, edges: list[Edge], covered: str) -> dict:
@@ -199,22 +247,25 @@ def _answer(kind, origin, dest, top_n, edges: list[Edge], covered: str) -> dict:
     if not origin:
         raise ValueError(f"kind={kind!r} needs an origin airport or city")
     origins = resolve_airports(origin)
+    least = min_leg_flights(edges)
     if kind == "nonstop":
-        found = nonstop(origins, edges)
+        found = _flag_rare(nonstop(origins, edges), least)
         return {"kind": kind, "period": covered, "origin_airports": origins,
-                "destinations_total": len(found), "destinations": found[:top_n]}  # fmt: skip
+                "destinations_total": len(found), "destinations": found[:top_n],
+                "few_flights_below": least}  # fmt: skip
     if not dest:
         raise ValueError("kind='connections' needs a dest airport or city")
     dests = resolve_airports(dest)
     direct, one_stop = connections(origins, dests, edges)
-    least = min_leg_flights(edges)
+    direct = _flag_rare(direct, least)
     ranked = [p for p in one_stop if min(leg["flights"] for leg in p["legs"]) >= least]
     return {"kind": kind, "period": covered, "origin_airports": origins,
             "dest_airports": dests, "direct": direct, "one_stop_total": len(ranked),
             "one_stop": ranked[:top_n], "min_leg_flights": least,
             "one_stop_left_out": len(one_stop) - len(ranked),
             "note": "historical network paths, not bookable itineraries; one-stop paths with "
-                    f"a leg of fewer than {least} flights are left out as too rare"}  # fmt: skip
+                    f"a leg of fewer than {least} flights are left out as too rare; a direct "
+                    "route marked few_flights is flown less than once a day"}  # fmt: skip
 
 
 def edges_for(
@@ -343,6 +394,15 @@ def connections(origins: list[str], dests: list[str], edges: list[Edge]) -> tupl
         )
     )
     return sorted(direct, key=lambda r: -r["flights"]), paths
+
+
+def _flag_rare(rows: list[dict], least: int) -> list[dict]:
+    """few_flights: true on a route flown less than once a day on average (MDW→SFO, 3 flights
+    in two months): its on-time rate says little, and the answer must say so."""
+    for row in rows:
+        if row["flights"] < least:
+            row["few_flights"] = True
+    return rows
 
 
 def min_leg_flights(edges: list[Edge]) -> int:
