@@ -39,6 +39,7 @@ DEFAULT_YEAR = 2024
 KINDS = ("nonstop", "hubs", "connections")
 MAX_TOP_N = 30
 CACHE_SECONDS = 600
+MIN_LEG_FLIGHTS = 5  # a one-stop leg needs this many flights, and at least one a day on average
 
 
 @dataclass(frozen=True)
@@ -206,10 +207,14 @@ def _answer(kind, origin, dest, top_n, edges: list[Edge], covered: str) -> dict:
         raise ValueError("kind='connections' needs a dest airport or city")
     dests = resolve_airports(dest)
     direct, one_stop = connections(origins, dests, edges)
+    least = min_leg_flights(edges)
+    ranked = [p for p in one_stop if min(leg["flights"] for leg in p["legs"]) >= least]
     return {"kind": kind, "period": covered, "origin_airports": origins,
-            "dest_airports": dests, "direct": direct, "one_stop_total": len(one_stop),
-            "one_stop": one_stop[:top_n],
-            "note": "historical network paths, not bookable itineraries"}  # fmt: skip
+            "dest_airports": dests, "direct": direct, "one_stop_total": len(ranked),
+            "one_stop": ranked[:top_n], "min_leg_flights": least,
+            "one_stop_left_out": len(one_stop) - len(ranked),
+            "note": "historical network paths, not bookable itineraries; one-stop paths with "
+                    f"a leg of fewer than {least} flights are left out as too rare"}  # fmt: skip
 
 
 def edges_for(
@@ -314,6 +319,7 @@ def connections(origins: list[str], dests: list[str], edges: list[Edge]) -> tupl
                 )
                 paths.append({"path": [o, via, second.dest], "via": _name(via),
                               "both_legs_on_time": both,
+                              "summary": _summary(first, second, both),
                               "legs": [_leg(first), _leg(second)]})  # fmt: skip
     paths.sort(
         key=lambda p: (
@@ -322,6 +328,30 @@ def connections(origins: list[str], dests: list[str], edges: list[Edge]) -> tupl
         )
     )
     return sorted(direct, key=lambda r: -r["flights"]), paths
+
+
+def min_leg_flights(edges: list[Edge]) -> int:
+    """Flights a one-stop leg needs to be ranked: one a day over the dates the edges cover,
+    at least MIN_LEG_FLIGHTS. A leg flown once in January says nothing about its on-time rate."""
+    firsts = [e.first_date for e in edges if e.first_date]
+    lasts = [e.last_date for e in edges if e.last_date]
+    if not firsts or not lasts:
+        return MIN_LEG_FLIGHTS
+    days = (_as_date(max(lasts)) - _as_date(min(firsts))).days + 1
+    return max(MIN_LEG_FLIGHTS, days)
+
+
+def _summary(first: Edge, second: Edge, both: float | None) -> str:
+    """Each leg's on-time rate written out, so an answer quotes the right rate for each leg:
+    "SEA→DEN 90.00% on time (400 flights); DEN→MIA 85.00% on time (150 flights);
+    both legs 76.50%"."""
+    legs = [f"{e.origin}→{e.dest} {_pct(e.on_time_rate)} on time ({e.flights} flights)"
+            for e in (first, second)]  # fmt: skip
+    return "; ".join([*legs, f"both legs {_pct(both)}"])
+
+
+def _pct(rate: float | None) -> str:
+    return "unknown" if rate is None else f"{rate * 100:.2f}%"
 
 
 def period(edges: list[Edge]) -> str:

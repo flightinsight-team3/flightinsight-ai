@@ -49,12 +49,21 @@ def test_graph_checks_add_up_both_months():
         _doc("SEA", "MIA", 202401, 50, 0.7), _doc("SEA", "PHX", 202401, 100, 0.9),
         _doc("PHX", "MIA", 202401, 100, 0.8), _doc("SEA", "DEN", 202401, 100, 0.5),
         _doc("DEN", "MIA", 202401, 100, 0.9),
+        # SEA→LAX→MIA has the best chance, but LAX→MIA flew 3 times in two months: too rare.
+        _doc("SEA", "LAX", 202401, 100, 1.0), _doc("LAX", "MIA", 202401, 3, 1.0),
+        # February: SEA→PHX→EWR beats SEA→ORD→JFK, whose second leg is too rare (20 < 29).
+        _doc("SEA", "EWR", 202402, 80, 0.75), _doc("SEA", "JFK", 202402, 20, 0.5),
+        _doc("SEA", "PHX", 202402, 100, 0.9), _doc("PHX", "EWR", 202402, 40, 0.85),
+        _doc("SEA", "ORD", 202402, 100, 0.95), _doc("ORD", "JFK", 202402, 20, 1.0),
     ]  # fmt: skip
-    nonstop, hubs, connect = graph_checks(docs)
+    nonstop, hubs, connect, february = graph_checks(docs)
     assert nonstop.expected[0] == "3|all:LAS,MIA,PHX" and nonstop.expected[1].startswith("PHX|")
-    assert hubs.expected == ["DEN|Denver|Denver"]
+    assert hubs.expected[0].startswith("SEA|")  # 7 nonstop destinations
     assert connect.expected[1].startswith("PHX|")
     assert "70.0% on time" in connect.note and "72.0% both legs" in connect.note
+    rate, via, *legs = february.expected
+    assert rate == "70.0"  # (80 * 0.75 + 20 * 0.5) / 100
+    assert via.startswith("PHX|") and legs == ["90.0", "85.0"]
 
 
 def test_sql_checks_use_the_rows():

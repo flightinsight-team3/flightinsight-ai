@@ -30,6 +30,8 @@ NEW_YORK = ("EWR", "JFK", "LGA")
 MIN_FLIGHTS = 100  # same minimum as get_delay_breakdown
 RETRY_SECONDS = 20  # Gemini sometimes returns 503 (high demand) for a while
 GRAPH_MONTHS = (202401, 202402)  # the months the route network graph covers
+GRAPH_DAYS = 31 + 29  # days in those months
+MIN_LEG_FLIGHTS = 5  # a one-stop leg needs one flight a day on average, and at least this many
 NOT_FOUND = ("not found|no record|couldn't find|could not find|no data|not in the|"
              "doesn't appear|does not appear|isn't in|is not in|no flight")  # fmt: skip
 
@@ -149,6 +151,25 @@ def on_time(items: list[dict]) -> float:
     return sum(i["on_time_rate"] * completed_flights(i) for i in items) / completed
 
 
+def best_connection(legs: dict, origins, dests, days: int) -> dict:
+    """The best one-stop path, ranked the way the route network tool promises: highest chance
+    both legs are on time, legs with fewer than one flight a day (at least MIN_LEG_FLIGHTS)
+    left out. legs: {(origin, dest): (flights, on-time fraction)}."""
+    least = max(MIN_LEG_FLIGHTS, days)
+    best = None
+    for (origin, via), (flights1, rate1) in legs.items():
+        if origin not in origins or via in origins or via in dests or rate1 is None:
+            continue
+        for dest in dests:
+            flights2, rate2 = legs.get((via, dest), (0, None))
+            if rate2 is None or min(flights1, flights2) < least:
+                continue
+            key = (rate1 * rate2, min(flights1, flights2))
+            if best is None or key > best["key"]:
+                best = {"key": key, "via": via, "rates": (rate1, rate2), "both": rate1 * rate2}
+    return best
+
+
 def graph_checks(docs: list[dict]) -> list[Check]:
     """Nonstop, hub and one-stop questions. The graph has one edge per airport pair for the
     months it covers, so the documents of those months are added up per pair."""
@@ -172,12 +193,19 @@ def graph_checks(docs: list[dict]) -> list[Check]:
         destinations[origin] += 1
     hub = max(departures, key=lambda a: (destinations[a], departures[a]))
     direct = round(on_time(pairs[("SEA", "MIA")]) * 100, 2)
-    via = {
-        stop: on_time(pairs[("SEA", stop)]) * on_time(pairs[(stop, "MIA")])
-        for (origin, stop) in pairs
-        if origin == "SEA" and stop != "MIA" and (stop, "MIA") in pairs
-    }
-    best = max(via, key=via.get)
+    legs = {pair: (sum(t["flights"] for t in items), on_time(items))
+            for pair, items in pairs.items()}  # fmt: skip
+    best = best_connection(legs, ["SEA"], ["MIA"], GRAPH_DAYS)
+
+    feb = defaultdict(list)
+    for doc in docs:
+        if doc["month_key"] == 202402:
+            feb[(doc["origin"], doc["dest"])].append(doc["totals"])
+    feb_nyc = on_time([t for (o, d), items in feb.items() if o == "SEA" and d in NEW_YORK
+                       for t in items])  # fmt: skip
+    feb_legs = {pair: (sum(t["flights"] for t in items), on_time(items))
+                for pair, items in feb.items()}  # fmt: skip
+    feb_best = best_connection(feb_legs, ["SEA"], NEW_YORK, 29)
 
     return [
         Check("Where can I fly nonstop from Denver?",
@@ -187,9 +215,15 @@ def graph_checks(docs: list[dict]) -> list[Check]:
         Check("Which airports are the biggest hubs?", [airport(hub)],
               note="Graph: most nonstop destinations, then departures"),
         Check("How do I connect from Seattle to Miami?",
-              ["direct|nonstop|non-stop", airport(best)],
+              ["direct|nonstop|non-stop", airport(best["via"])],
               note=f"Graph: says there is a nonstop ({direct}% on time) and names the best "
-                   f"one-stop airport ({round(via[best] * 100, 2)}% both legs on time)"),
+                   f"one-stop airport ({round(best['both'] * 100, 2)}% both legs on time)"),
+        Check("Was Seattle to New York on time in February 2024, and is there a better "
+              "connection?",
+              [f"{round(feb_nyc * 100, 2)}", airport(feb_best["via"]),
+               *(f"{round(r * 100, 2)}" for r in feb_best["rates"])],
+              note="Graph: February on-time rate, the best one-stop airport (no rare legs) "
+                   "and each leg's on-time rate"),
     ]  # fmt: skip
 
 
@@ -358,15 +392,13 @@ def day_checks(fetch, docs: list[dict], with_graph: bool) -> list[Check]:
     if not with_graph:
         return checks
 
-    days = {pair: t for pair, t in pairs(jan5).items() if pair in graph and t["flights"]}
-    via = {stop: rate(days[("SEA", stop)]) * rate(days[(stop, "MIA")])
-           for (o, stop) in days if o == "SEA" and stop != "MIA" and (stop, "MIA") in days
-           and days[("SEA", stop)]["completed"] and days[(stop, "MIA")]["completed"]}  # fmt: skip
-    best = max(via, key=via.get)
+    days = {pair: (t["flights"], rate(t) if t["completed"] else None)
+            for pair, t in pairs(jan5).items() if pair in graph and t["flights"]}  # fmt: skip
+    best = best_connection(days, ["SEA"], ["MIA"], 6)
     checks.append(Check("How do I connect from Seattle to Miami between January 5 and 10, 2024?",
-                        ["direct|nonstop|non-stop", airport(best)],
-                        note=f"Days: best one-stop airport ({round(via[best] * 100, 2)}% both "
-                             "legs on time)"))  # fmt: skip
+                        ["direct|nonstop|non-stop", airport(best["via"])],
+                        note=f"Days: best one-stop airport ({round(best['both'] * 100, 2)}% "
+                             "both legs on time)"))  # fmt: skip
 
     feb = {pair: t for pair, t in pairs(fetch(DAYS_SQL, 20240201, 20240207)).items()
            if pair in graph and pair[0] == "DEN" and t["flights"]}  # fmt: skip
