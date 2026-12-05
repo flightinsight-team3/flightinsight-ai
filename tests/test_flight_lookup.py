@@ -173,3 +173,60 @@ def test_access_token_is_length_prefixed_utf16():
     packed = sql.access_token(Credential())
     encoded = "abc".encode("utf-16-le")
     assert packed == struct.pack("<I", len(encoded)) + encoded
+
+
+# ── waking a paused database (error 40613) ─────────────────────────────────────────────
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+WAKING = RuntimeError("[42000] Database 'flightinsight-dev' is not currently available. (40613)")
+
+
+def attempts(*outcomes):
+    """open_once() that returns or raises each outcome in turn; counts the calls."""
+    calls = []
+
+    def open_once():
+        outcome = outcomes[len(calls)]
+        calls.append(outcome)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return open_once, calls
+
+
+def test_retries_while_the_database_wakes_up():
+    clock = FakeClock()
+    open_once, calls = attempts(WAKING, WAKING, "connection")
+    result = sql.retry_while_waking(open_once, RuntimeError, wait=90, sleep=clock.sleep,
+                                    clock=clock)  # fmt: skip
+    assert result == "connection" and len(calls) == 3
+    assert clock.now == 2 * sql.RETRY_EVERY
+
+
+def test_gives_up_after_the_wait():
+    clock = FakeClock()
+    open_once, calls = attempts(*[WAKING] * 20)
+    with pytest.raises(RuntimeError, match="40613"):
+        sql.retry_while_waking(open_once, RuntimeError, wait=30, sleep=clock.sleep, clock=clock)
+    assert clock.now == 30 and len(calls) == 4  # tries at 0, 10, 20 and 30 s
+
+
+def test_other_errors_are_not_retried():
+    clock = FakeClock()
+    denied = RuntimeError("Login failed for user '<token-identified principal>'. (18456)")
+    open_once, calls = attempts(denied, "connection")
+    with pytest.raises(RuntimeError, match="18456"):
+        sql.retry_while_waking(open_once, RuntimeError, wait=90, sleep=clock.sleep, clock=clock)
+    assert len(calls) == 1 and clock.now == 0
