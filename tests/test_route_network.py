@@ -178,3 +178,68 @@ def test_period_spans_months_and_falls_back_to_the_year():
     dec = Edge("SEA", "ORD", 1, 0.8, None, 20231201, 20231231)
     assert rn.period([dec, EDGES[0]]) == "December 2023–January 2024"
     assert rn.period([Edge("SEA", "ORD", 1, 0.8, None)]) == "2024"
+
+
+def fake_airlines(found, days=31):
+    calls = []
+
+    def airlines(period, origins, dests, *, fetch=None):
+        calls.append((period, origins, dests))
+        return {"airlines": found, "days": days}
+
+    return airlines, calls
+
+
+def test_nonstop_rows_get_airlines_and_flights_per_day():
+    airlines, calls = fake_airlines({("SEA", "DEN"): [("UA", 250), ("WN", 150)],
+                                     ("SEA", "ORD"): [("AA", 300)]})  # fmt: skip
+    result = query_route_network("nonstop", "SEA", edges=EDGES, airlines=airlines)
+
+    [(period, origins, dests)] = calls
+    assert (period.start.isoformat(), period.end.isoformat()) == ("2024-01-01", "2024-01-31")
+    assert origins == ["SEA"] and dests == ["DEN", "JFK", "ORD"]
+    den, ord_, jfk = result["destinations"]
+    assert den["airlines"] == ["United Airlines", "Southwest Airlines"]
+    assert den["flights_per_day"] == round(400 / 31, 1)
+    assert ord_["airlines"] == ["American Airlines"]
+    assert jfk["airlines"] == []  # no airline rows found for it
+
+
+def test_city_nonstop_rows_combine_the_airlines_of_each_airport():
+    airlines, _ = fake_airlines({("JFK", "MIA"): [("AA", 60), ("B6", 40)],
+                                 ("LGA", "MIA"): [("B6", 70), ("DL", 50)]})  # fmt: skip
+    [mia] = query_route_network("nonstop", "New York", edges=EDGES,
+                                airlines=airlines)["destinations"]  # fmt: skip
+    assert mia["airlines"] == ["JetBlue", "American Airlines", "Delta Air Lines"]
+    assert mia["flights_per_day"] == round(220 / 31, 1)
+    assert [leg["airlines"] for leg in mia["from"]] == [
+        ["JetBlue", "Delta Air Lines"],
+        ["American Airlines", "JetBlue"],
+    ]
+
+
+def test_connection_legs_get_airlines():
+    airlines, calls = fake_airlines({("SEA", "DEN"): [("UA", 400)], ("DEN", "MIA"): [("F9", 150)]})
+    result = query_route_network("connections", "SEA", "MIA", edges=EDGES, airlines=airlines)
+    best = result["one_stop"][0]
+    assert [leg["airlines"] for leg in best["legs"]] == [["United Airlines"], ["Frontier Airlines"]]
+
+
+def test_without_the_database_the_network_answer_still_comes_back():
+    def broken(*args, **kwargs):
+        raise ConnectionError("paused")
+
+    result = query_route_network("nonstop", "SEA", edges=EDGES, airlines=broken)
+    assert len(result["destinations"]) == 3
+    assert "airlines not available" in result["airlines_note"]
+
+
+def test_rare_direct_routes_are_flagged():
+    edges = [*EDGES, edge("SEA", "MIA", 3, 1.0)]  # 3 flights in January: less than one a day
+    result = query_route_network("connections", "SEA", "MIA", edges=edges)
+    [direct] = result["direct"]
+    assert direct["few_flights"] is True and "few_flights" in result["note"]
+    nonstop = query_route_network("nonstop", "SEA", edges=edges)
+    rare = {d["dest"]: d.get("few_flights") for d in nonstop["destinations"]}
+    assert rare == {"DEN": None, "ORD": None, "JFK": None, "MIA": True}
+    assert nonstop["few_flights_below"] == 31

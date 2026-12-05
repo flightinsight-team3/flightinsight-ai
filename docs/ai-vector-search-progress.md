@@ -198,6 +198,36 @@ Known limits: weather impact has no per-airport split, because `vw_weather_impac
 When two Gemini models both return 429 at the same moment, the question fails, and asking
 again works.
 
+### Second exploratory test
+
+Five test agents then asked 69 more questions. Again no crashes, no invented report numbers,
+and about 40 answers matched independent SQL. They and a review of the answers found these
+issues, now fixed:
+
+| Problem | Cause | Fix |
+| --- | --- | --- |
+| "Nonstop from Boston, January 15–21" counted only January 15 | The model passed start without end, and a date alone means one day | Prompt and tool arguments: always pass both dates for a range, and check the result's period against the question; use the same dates for every tool in one question |
+| Answers led with on-time rates when nobody asked (nonstop destinations listed with delays) | The tools returned only on-time figures | Prompt: answer what was asked. Nonstop and connection rows now have airlines and flights per day |
+| No way to answer "which flights go from Boston to Washington, and when" | No tool read the schedule | New `get_flight_schedule`: airline, flight number, local departure and arrival, flight time, days flown; the answer gives a summary first and offers the full list |
+| "Rank all airlines" showed 10 of 13 without saying so | Default `top_n` of 10 | Prompt: `top_n=30` for "all"; the tool returns `shown`, and the answer says "N of M" |
+| A flight in 26 mph wind described as "clear" | The model judged raw readings | `lookup_flight` adds each airport's weather `category` with the rule of `vw_weather_impact` |
+| Per-airline totals for New York → Miami added by the model | `whole_period` only covered several months | `whole_period` (and `combined` for days) now also covers several airports in one month, per airline |
+| Midway → San Francisco nonstop "100% on time" from 3 flights | No warning for rare routes | Routes flown less than once a day are marked `few_flights`, and the answer says so |
+| "5 reports about maintenance errors" | 5 is the search's `top_k`, not a count | Prompt: say the search returns the most relevant reports and cannot count all of them |
+| "非常突出", added causes, judging how serious reports are | — | Prompt: no themes or trends from a few reports, in any language; only what reports say; ASRS does not grade severity |
+| "-0.6 min delay" | — | Prompt: say "arrived X minutes early on average" |
+| Questions the data cannot answer ended at "not available" | — | Prompt: say what is missing, then offer the closest answer (loaded months, nearest of the 30 airports, schedule instead of fares) |
+
+Re-asked on real data, all of these now answer as intended (17 questions plus follow-ups;
+schedules, cancellations and first flights checked with SQL). The accuracy check passed 23 of
+23 (1.6 to 8.9 s per question). One run before the "same dates for every tool" rule missed
+question 13 (the connection used January–February instead of February); after the rule it
+passed 4 of 4 re-asks and the full run.
+
+Known limits: weather impact has no per-airport split; Washington means DCA and IAD (BWI is
+Baltimore); multi-month best departure hours are per month; schedules are the historical
+schedules of the loaded months, not current flights.
+
 ## Remaining work
 
 Three items remain on this module; two wait on other modules.
@@ -304,12 +334,13 @@ sample data, waiting on data or access · Partial = works with limits.
 | 10 | Explain out-of-scope questions | "On-time rate in July 2024?", "Tomorrow's flights?", "Ticket prices?" | Prompt rules + live coverage | Works | The loaded months are read from Cosmos at start-up, so the answer names what is actually available. | — |
 | 11 | Show evidence | Tool calls and cited reports shown in the UI | Streamlit UI | Works | Cited reports appear as cards (ACN, month, aircraft, synopsis); tool calls and raw results are one click away. | — |
 | 12 | Follow-up questions | "What about February?" after a route question | Agent history | Works | Tested with Gemini: the follow-up kept the same route and switched the month. | — |
+| 13 | Flight schedule | "What flights go from Boston to Washington Reagan between January 15 and 21?" | `get_flight_schedule` | Works | Checked with SQL: 181 flights (about 26 a day) by JetBlue, Republic and American, first 5:40 AM EST, last 9:09 PM EST; the full list of 31 flights on request. Historical schedules only. | — |
 
 ### Summary
 
 | Status | Rows |
 | --- | --- |
-| Works | all rows: 1a–1b, 2a–2c, 3, 4a–4c, 5–12 |
+| Works | all rows: 1a–1b, 2a–2c, 3, 4a–4c, 5–13 |
 
 Every row now works on real data. Limits to mention in the demo: route and flight data cover
 January–February 2024, all between the 30 busiest US airports; the route network adds the two

@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable
 
-from app.tools.period import Period
+from app.tools.period import Period, from_key
 
 MEASURES = (
     "COUNT(*) AS flights, SUM(is_cancelled) AS cancelled, SUM(is_diverted) AS diverted, "
@@ -151,6 +151,27 @@ def pair_stats(period: Period, *, fetch: Fetch | None = None) -> dict:
         "pairs": {(row["origin"], row["dest"]): stats(row) for row in rows},
         "dates": dates_counted(rows),
     }
+
+
+def route_airlines(
+    period: Period, origins: list[str], dests: list[str], *, fetch: Fetch | None = None
+) -> dict:
+    """{"airlines": {(origin, dest): [(carrier_code, flights)], busiest first},
+    "days": days from the first to the last date with flights (None when none)}: which
+    airlines fly each route, for the route network's nonstop and connection rows."""
+    where = f"{IN_PERIOD} AND origin IN ({_marks(origins)}) AND dest IN ({_marks(dests)})"
+    (rows,) = (fetch or default_fetch)([
+        (f"SELECT origin, dest, carrier_code, COUNT(*) AS flights, "
+         f"MIN(date_key) AS first_date_key, MAX(date_key) AS last_date_key "
+         f"FROM dbo.vw_flights WHERE {where} GROUP BY origin, dest, carrier_code",
+         (period.start_key, period.end_key, *origins, *dests)),
+    ])  # fmt: skip
+    airlines: dict[tuple[str, str], list[tuple[str, int]]] = defaultdict(list)
+    for row in sorted(rows, key=lambda r: -(r["flights"] or 0)):
+        airlines[(row["origin"], row["dest"])].append((row["carrier_code"], row["flights"] or 0))
+    first, last = dates_counted(rows)
+    days = (from_key(last) - from_key(first)).days + 1 if first and last else None
+    return {"airlines": dict(airlines), "days": days}
 
 
 def _marks(values: list) -> str:
