@@ -27,6 +27,9 @@ param sqlAdminPassword string
 @description('Gemini API key for the Streamlit app (GOOGLE_API_KEY). Comes from the GitHub secret GOOGLE_API_KEY, never committed.')
 param googleApiKey string
 
+@description('Client ID of the Entra ID app registration that gates the Streamlit app to Northeastern sign-ins. Not secret (it is not a credential by itself); empty = no sign-in requirement. See containerapps.bicep for how the registration and its Key Vault-stored client secret are created.')
+param authClientId string = ''
+
 param tags object = {
   project: 'flightinsight'
   team: 'team3'
@@ -262,6 +265,7 @@ module aiPlatform 'containerapps.bicep' = {
     cosmosNoSqlEndpoint: 'https://${names.cosmosNoSql}.documents.azure.com:443/'
     cosmosGraphEndpoint: 'wss://${names.cosmosGraph}.gremlin.cosmos.azure.com:443/'
     sqlServerFqdn: sqlHost
+    authClientId: authClientId
   }
 }
 

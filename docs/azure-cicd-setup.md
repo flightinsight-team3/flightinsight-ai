@@ -67,6 +67,27 @@ Key Vault holds every connection secret the code needs: `sql-odbc-flightinsight`
 `cosmos-nosql-key` (laptop scripts only), `cosmos-graph-key` (Gremlin has key auth only),
 `google-api-key` (the Streamlit app's Gemini key).
 
+## Part D — the Streamlit app's sign-in gate
+
+`ca-fi-app` only lets Northeastern accounts sign in (Azure Container Apps' built-in Entra ID
+authentication), through a single-tenant app registration created once by hand -- this isn't in
+Bicep because, like the SQL admin password, it's an external credential the template only
+references:
+
+```bash
+az ad app create --display-name ca-fi-app-auth --sign-in-audience AzureADMyOrg \
+  --web-redirect-uris "https://<app fqdn>/.auth/login/aad/callback"
+# appId from the output above -> infra/params/core.bicepparam's authClientId (not secret)
+
+az ad app credential reset --id <appId> --display-name ca-fi-app-auth-secret --years 1 \
+  --query password -o tsv
+# paste the output straight into Key Vault, never into a file or the terminal history:
+az keyvault secret set --vault-name kv-fi-wbl5sr --name ca-fi-app-auth-secret --value <paste>
+```
+
+Rotate the secret the same way (`az ad app credential reset`, then `az keyvault secret set`) before
+it expires; the app reads it from Key Vault on every revision start, so no redeploy is needed.
+
 ## Troubleshooting
 
 | Error | Cause / fix |
