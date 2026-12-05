@@ -1,12 +1,15 @@
-"""Accuracy check: ask the agent 10 questions and compare its numbers with answers computed
-straight from the Cosmos documents (separate, simple arithmetic, not the agent's tools).
+"""Accuracy check: ask the agent 16 questions and compare its numbers with answers computed
+straight from the data with separate, simple arithmetic, not with the agent's tools:
+route statistics and the route network from the Cosmos documents, flight lookup and weather
+from Azure SQL tables.
 
     python scripts/check_accuracy.py                       # default Gemini model
     python scripts/check_accuracy.py --provider ollama
     python scripts/check_accuracy.py --out data/accuracy_check.md
 
 A question passes when every expected number (or name) appears in the answer; numbers may be
-rounded to one decimal. Uses real Cosmos data, Ollama (for the safety search) and LLM quota.
+rounded to one decimal. Uses real Cosmos data, Azure SQL, Ollama (for the safety search) and
+LLM quota. SQL or graph questions are left out when that source is not configured.
 """
 
 from __future__ import annotations
@@ -25,13 +28,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "functions"))
 NEW_YORK = ("EWR", "JFK", "LGA")
 MIN_FLIGHTS = 100  # same minimum as get_delay_breakdown
 RETRY_SECONDS = 20  # Gemini sometimes returns 503 (high demand) for a while
+GRAPH_MONTHS = (202401, 202402)  # the months the route network graph covers
+NOT_FOUND = ("not found|no record|couldn't find|could not find|no data|not in the|"
+             "doesn't appear|does not appear|isn't in|is not in|no flight")  # fmt: skip
 
 
 @dataclass
 class Check:
     question: str
     expected: list[str]  # what the question asks: numbers ("79.56") or names ("Envoy");
-    # "MIA|Miami" accepts either spelling
+    # "MIA|Miami" accepts either spelling; "all:ATL,BOS" needs every item
     follow_up: bool = False  # asked right after the previous question, in the same chat
     needs_citation: bool = False
     note: str = ""
@@ -133,6 +139,134 @@ def build_checks(docs: list[dict]) -> list[Check]:
     ]  # fmt: skip
 
 
+# ── route network (graph) ground truth from the same Cosmos documents ────────────────────
+
+
+def on_time(items: list[dict]) -> float:
+    """On-time fraction of several stats blocks, weighted by completed flights."""
+    completed = sum(completed_flights(i) for i in items)
+    return sum(i["on_time_rate"] * completed_flights(i) for i in items) / completed
+
+
+def graph_checks(docs: list[dict]) -> list[Check]:
+    """Nonstop, hub and one-stop questions. The graph has one edge per airport pair for the
+    months it covers, so the documents of those months are added up per pair."""
+    from app.names import AIRPORTS
+
+    pairs: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for doc in docs:
+        if doc["month_key"] in GRAPH_MONTHS:
+            pairs[(doc["origin"], doc["dest"])].append(doc["totals"])
+
+    def airport(code: str) -> str:
+        city, name = AIRPORTS[code]
+        return f"{code}|{city}|{name}"
+
+    den = {dest: sum(t["flights"] for t in items)
+           for (origin, dest), items in pairs.items() if origin == "DEN"}  # fmt: skip
+    departures: dict[str, int] = defaultdict(int)
+    destinations: dict[str, int] = defaultdict(int)
+    for (origin, _), items in pairs.items():
+        departures[origin] += sum(t["flights"] for t in items)
+        destinations[origin] += 1
+    hub = max(departures, key=lambda a: (destinations[a], departures[a]))
+    direct = round(on_time(pairs[("SEA", "MIA")]) * 100, 2)
+    via = {
+        stop: on_time(pairs[("SEA", stop)]) * on_time(pairs[(stop, "MIA")])
+        for (origin, stop) in pairs
+        if origin == "SEA" and stop != "MIA" and (stop, "MIA") in pairs
+    }
+    best = max(via, key=via.get)
+
+    return [
+        Check("Where can I fly nonstop from Denver?",
+              [f"{len(den)}|all:{','.join(sorted(den))}", airport(max(den, key=den.get))],
+              note="Graph: the number of destinations (or all of them listed) and the "
+                   "busiest one"),
+        Check("Which airports are the biggest hubs?", [airport(hub)],
+              note="Graph: most nonstop destinations, then departures"),
+        Check("How do I connect from Seattle to Miami?",
+              ["direct|nonstop|non-stop", airport(best)],
+              note=f"Graph: says there is a nonstop ({direct}% on time) and names the best "
+                   f"one-stop airport ({round(via[best] * 100, 2)}% both legs on time)"),
+    ]  # fmt: skip
+
+
+# ── flight lookup and weather ground truth from Azure SQL tables ─────────────────────────
+
+FLIGHT_SQL = """
+SELECT o.iata_code AS origin, d.iata_code AS dest, f.dep_delay_min, f.arr_delay_min
+FROM dbo.fact_flights AS f
+JOIN dbo.dim_airlines AS a ON a.airline_key = f.airline_key
+JOIN dbo.dim_routes AS r ON r.route_key = f.route_key
+JOIN dbo.dim_airports AS o ON o.airport_key = r.origin_airport_key
+JOIN dbo.dim_airports AS d ON d.airport_key = r.dest_airport_key
+WHERE a.carrier_code = ? AND f.flight_number = ? AND f.date_key = ?
+"""
+
+# Row by row from vw_flights, using the weather rule documented in vw_weather_impact, to check
+# the view's sums and the tool's comparison with clear weather.
+WEATHER_SQL = """
+SELECT CASE
+           WHEN origin_is_adverse IS NULL THEN 'No observation'
+           WHEN origin_present_weather LIKE '%SN%' THEN 'Snow'
+           WHEN origin_present_weather LIKE '%TS%' THEN 'Thunderstorm'
+           WHEN origin_present_weather LIKE '%FG%' OR origin_visibility_mi < 1 THEN 'Fog'
+           WHEN origin_present_weather LIKE '%RA%' OR origin_present_weather LIKE '%DZ%'
+               THEN 'Rain'
+           WHEN origin_wind_speed_mph >= 25 OR origin_wind_gust_mph >= 35 THEN 'High wind'
+           ELSE 'Clear'
+       END AS condition,
+       SUM(is_completed) AS completed, SUM(is_on_time) AS on_time,
+       SUM(CASE WHEN is_completed = 1 THEN arr_delay_min END) AS arr_delay_total
+FROM dbo.vw_flights
+WHERE month_key = ?
+GROUP BY CASE
+           WHEN origin_is_adverse IS NULL THEN 'No observation'
+           WHEN origin_present_weather LIKE '%SN%' THEN 'Snow'
+           WHEN origin_present_weather LIKE '%TS%' THEN 'Thunderstorm'
+           WHEN origin_present_weather LIKE '%FG%' OR origin_visibility_mi < 1 THEN 'Fog'
+           WHEN origin_present_weather LIKE '%RA%' OR origin_present_weather LIKE '%DZ%'
+               THEN 'Rain'
+           WHEN origin_wind_speed_mph >= 25 OR origin_wind_gust_mph >= 35 THEN 'High wind'
+           ELSE 'Clear'
+       END
+"""
+
+
+def sql_checks(fetch) -> list[Check]:
+    """fetch(query, *params) -> rows as dicts (app.sql.fetch_rows)."""
+    from app.names import AIRPORTS
+
+    def airport(code: str) -> str:
+        city, name = AIRPORTS[code]
+        return f"{code}|{city}|{name}"
+
+    checks = []
+    legs = fetch(FLIGHT_SQL, "AA", "172", 20240115)
+    if len(legs) == 1:
+        leg = legs[0]
+        checks.append(Check("Was AA 172 late on January 15, 2024? Why?",
+                            [airport(leg["origin"]), airport(leg["dest"]),
+                             f"{leg['arr_delay_min']}"],
+                            note="Flight lookup: route and arrival delay"))  # fmt: skip
+    if not fetch(FLIGHT_SQL, "AA", "100", 20240115):
+        checks.append(Check("Was AA 100 late on January 15, 2024?", [NOT_FOUND],
+                            note="Not in the data: must say so"))  # fmt: skip
+
+    weather = {row["condition"]: row for row in fetch(WEATHER_SQL, 202401)}
+    snow, clear = weather["Snow"], weather["Clear"]
+
+    def delay(row: dict) -> float:
+        return round(row["arr_delay_total"] / row["completed"], 1)
+
+    checks.append(Check("How much longer are delays on snowy days in January 2024?",
+                        [f"{round(delay(snow) - delay(clear), 1)}"],
+                        note=f"Weather: extra delay vs clear (snow {delay(snow)} min, clear "
+                             f"{delay(clear)} min)"))  # fmt: skip
+    return checks
+
+
 # ── comparing ────────────────────────────────────────────────────────────────────────────
 
 
@@ -140,6 +274,8 @@ def found(expected: str, text: str) -> bool:
     """The value appears in the text, also when rounded to one decimal (79.56 → 79.6)."""
     if "|" in expected:
         return any(found(option, text) for option in expected.split("|"))
+    if expected.startswith("all:"):
+        return all(found(item, text) for item in expected[4:].split(","))
     if not re.fullmatch(r"-?\d+(\.\d+)?", expected):
         return expected.casefold() in text.casefold()
     value = float(expected)
@@ -179,7 +315,8 @@ def report(checks: list[Check], model: str) -> str:
     lines = [
         "# Accuracy check",
         "",
-        f"Model: `{model}`. Expected values are computed straight from the Cosmos documents. "
+        f"Model: `{model}`. Expected values are computed straight from the Cosmos documents "
+        "and Azure SQL tables. "
         f"**{passed} of {len(checks)} answers** contain every expected value.",
         "",
         "| # | Question | Expected | Result | Time (s) |",
@@ -193,6 +330,23 @@ def report(checks: list[Check], model: str) -> str:
     for i, c in enumerate(checks, 1):
         lines += [f"**{i}. {c.question}**", "", c.answer.strip(), ""]
     return "\n".join(lines)
+
+
+def extra_checks(docs: list[dict]) -> list[Check]:
+    """Graph and SQL questions, when those sources are configured."""
+    from app.sql import fetch_rows, sql_settings
+    from app.tools.route_network import gremlin_settings
+
+    extra = []
+    if gremlin_settings() is None:
+        print("Route network graph not configured: skipping the graph questions")
+    else:
+        extra += graph_checks(docs)
+    if sql_settings() is None:
+        print("Azure SQL not configured: skipping the flight and weather questions")
+    else:
+        extra += sql_checks(fetch_rows)
+    return extra
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -209,6 +363,7 @@ def main(argv: list[str] | None = None) -> None:
     query = "SELECT c.id, c.origin, c.dest, c.month_key, c.totals, c.by_airline FROM c"
     docs = list(route_container().query_items(query, enable_cross_partition_query=True))
     checks = build_checks(docs)
+    checks[-1:-1] = extra_checks(docs)  # keep the safety question last
     model = args.model or default_model(args.provider)
     run(checks, build_agent(args.provider, model))
 
