@@ -41,9 +41,19 @@ using tools. Data currently loaded:
 - NASA ASRS voluntary safety reports: {asrs}.
 - Route network graph (nonstop routes, hubs, connections): {network}.
 - Flight-level BTS records in Azure SQL (single flights, weather impact): {flights}.
+{dates}
 
 Tools:
-- get_route_delay_stats: one route between two airports or cities, per month and per airline.
+Dates: get_route_delay_stats, get_delay_breakdown, get_weather_impact and
+query_route_network take start and end, each a date (yyyy-mm-dd) or a month (yyyymm).
+A month alone means the whole month. When the user names days ("January 5 to 10", "the week
+of January 15"), pass exactly those dates; never widen them to whole months and never answer
+a question about some days with monthly numbers. If the user gives no year, use the year of
+the loaded data and say so. Every result has a period: state it in the answer. If a result
+has data_note, say which dates were actually counted.
+
+- get_route_delay_stats: one route between two airports or cities, per month and per airline
+  (for a range that is not whole months: one result for the whole range).
   A city with several airports (New York, Chicago, Washington) is searched as a whole and
   comes with a combined total; mention which airports were included.
   Each month can also have: delay_causes_share (share of delay minutes by cause: airline,
@@ -121,6 +131,14 @@ NO_FLIGHT_TOOL = """\
   feature is not available yet; route statistics may help."""
 
 
+DAYS = """\
+- Any dates inside the loaded months can be asked, e.g. January 5 to 10: ranges that are not
+  whole months are counted from the flight records in Azure SQL."""
+NO_DAYS = """\
+- Only whole months can be answered: statistics for single days or other date ranges need
+  Azure SQL, which is not configured. Say so instead of using monthly numbers."""
+
+
 def flights_ready(coverage: dict[str, str]) -> bool:
     return coverage.get("flights", "").startswith("available")
 
@@ -139,6 +157,7 @@ def build_system_prompt(coverage: dict[str, str]) -> str:
         network_tool=NETWORK_TOOL if network_ready(coverage) else NO_NETWORK_TOOL,
         flights=coverage.get("flights", "not configured"),
         flight_tool=FLIGHT_TOOL if flights_ready(coverage) else NO_FLIGHT_TOOL,
+        dates=DAYS if flights_ready(coverage) else NO_DAYS,
         airports=airport_list(),
     )
 
@@ -184,22 +203,22 @@ def build_tools(
         return run(lambda: [shorten(r) for r in search(query, filters, top_k)])
 
     @tool("get_route_delay_stats", parse_docstring=True)
-    def route_tool(origin: str, dest: str, start_month: int, end_month: int | None = None) -> str:
-        """On-time statistics for one route, one result per month, overall and per airline.
+    def route_tool(origin: str, dest: str, start: str, end: str | None = None) -> str:
+        """On-time statistics for one route, overall and per airline, for months or any dates.
 
         Args:
             origin: Departure airport code (ATL) or city (Atlanta, New York).
             dest: Arrival airport code (ORD) or city (Chicago).
-            start_month: First month, yyyymm, e.g. 202401.
-            end_month: Last month, yyyymm. Defaults to start_month.
+            start: First day "2024-01-05" or first month "202401".
+            end: Last day "2024-01-10" or last month "202402". Defaults to start.
         """
-        return run(lambda: route_stats(origin, dest, start_month, end_month))
+        return run(lambda: route_stats(origin, dest, start, end))
 
     @tool("get_delay_breakdown", parse_docstring=True)
     def delay_tool(
         by: str,
-        start_month: int,
-        end_month: int | None = None,
+        start: str,
+        end: str | None = None,
         metric: str = "avg_arr_delay_min",
         order: str = "worst",
         top_n: int = 10,
@@ -208,13 +227,13 @@ def build_tools(
 
         Args:
             by: "airline", "origin" (departure airports) or "dest" (arrival airports).
-            start_month: First month, yyyymm, e.g. 202401.
-            end_month: Last month, yyyymm. Defaults to start_month.
+            start: First day "2024-01-05" or first month "202401".
+            end: Last day "2024-01-10" or last month "202402". Defaults to start.
             metric: "avg_arr_delay_min", "on_time_rate" or "cancel_rate".
             order: "worst" (most delayed first) or "best".
             top_n: How many to return, 1 to 30.
         """
-        return run(lambda: delay_breakdown(by, start_month, end_month, metric, order, top_n))
+        return run(lambda: delay_breakdown(by, start, end, metric, order, top_n))
 
     tools = [search_tool, route_tool, delay_tool]
 
@@ -236,14 +255,14 @@ def build_tools(
     if weather_impact is not None:
 
         @tool("get_weather_impact", parse_docstring=True)
-        def weather_tool(start_month: int, end_month: int | None = None) -> str:
+        def weather_tool(start: str, end: str | None = None) -> str:
             """Delays and cancellations by weather at the departure airport, vs clear weather.
 
             Args:
-                start_month: First month, yyyymm, e.g. 202401.
-                end_month: Last month, yyyymm. Defaults to start_month.
+                start: First day "2024-01-05" or first month "202401".
+                end: Last day "2024-01-10" or last month "202402". Defaults to start.
             """
-            return run(lambda: weather_impact(start_month, end_month))
+            return run(lambda: weather_impact(start, end))
 
         tools.append(weather_tool)
     if route_network is None:
@@ -251,7 +270,12 @@ def build_tools(
 
     @tool("query_route_network", parse_docstring=True)
     def network_tool(
-        kind: str, origin: str | None = None, dest: str | None = None, top_n: int = 10
+        kind: str,
+        origin: str | None = None,
+        dest: str | None = None,
+        top_n: int = 10,
+        start: str | None = None,
+        end: str | None = None,
     ) -> str:
         """Route network from the airport graph: nonstop destinations, hubs, connections.
 
@@ -260,8 +284,10 @@ def build_tools(
             origin: Airport code or city; needed for "nonstop" and "connections".
             dest: Airport code or city; needed for "connections".
             top_n: How many results to return, 1 to 30.
+            start: Only these dates: first day "2024-01-05" or month "202401". Omit for all.
+            end: Last day "2024-01-10" or last month "202402". Defaults to start.
         """
-        return run(lambda: route_network(kind, origin, dest, top_n))
+        return run(lambda: route_network(kind, origin, dest, top_n, start, end))
 
     return [*tools, network_tool]
 

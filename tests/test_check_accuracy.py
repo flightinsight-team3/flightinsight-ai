@@ -73,3 +73,38 @@ def test_sql_checks_use_the_rows():
     assert flight.expected[2:] == ["86"] and flight.expected[0].startswith("SLC|")
     assert found(missing.expected[0], "AA 100 is not in the loaded data.")
     assert snow.expected == ["53.0"] and "snow 60.0 min, clear 7.0 min" in snow.note
+
+
+def test_day_checks_use_the_rows():
+    from check_accuracy import DAYS_SQL, day_checks
+
+    def row(o, d, carrier, flights, completed, on_time, delay_total):
+        return {"origin": o, "dest": d, "carrier_code": carrier, "flights": flights,
+                "completed": completed, "on_time": on_time, "delay_total": delay_total}  # fmt: skip
+
+    days = {
+        20240105: [row("SEA", "JFK", "DL", 10, 10, 6, 100), row("SEA", "EWR", "UA", 10, 10, 8, 50),
+                   row("SEA", "MIA", "AS", 5, 4, 1, 120), row("SEA", "PHX", "AA", 10, 10, 9, 0),
+                   row("PHX", "MIA", "AA", 10, 10, 5, 0), row("SEA", "DEN", "UA", 10, 10, 10, 0),
+                   row("DEN", "MIA", "UA", 10, 10, 4, 0)],
+        20240115: [row("SEA", "JFK", "B6", 200, 100, 50, 3000),
+                   row("SEA", "JFK", "DL", 300, 300, 270, 600),
+                   row("SEA", "JFK", "OO", 50, 50, 0, 5000)],  # too few flights to rank
+        20240201: [row("DEN", "PHX", "WN", 30, 30, 20, 0), row("DEN", "LAS", "WN", 20, 20, 10, 0),
+                   row("DEN", "XXX", "WN", 99, 99, 99, 0)],  # not a graph route
+    }  # fmt: skip
+    weather = [{"condition": "Snow", "completed": 10, "arr_delay_total": 600},
+               {"condition": "Clear", "completed": 100, "arr_delay_total": 700}]  # fmt: skip
+
+    def fetch(query, start, end):
+        return days[start] if query == DAYS_SQL else weather
+
+    docs = [{"origin": o, "dest": d} for o, d in (("SEA", "MIA"), ("SEA", "PHX"), ("PHX", "MIA"),
+            ("SEA", "DEN"), ("DEN", "MIA"), ("DEN", "PHX"), ("DEN", "LAS"))]  # fmt: skip
+    route, airline, snow, connect, nonstop = day_checks(fetch, docs, with_graph=True)
+    assert route.expected == ["70.0"]  # SEA to JFK and EWR together: 14 of 20
+    assert airline.expected == ["JetBlue", "30.0"]
+    assert snow.expected == ["53.0"]
+    assert connect.expected[1].startswith("PHX|")  # 0.9 * 0.5 beats 1.0 * 0.4
+    assert nonstop.expected == ["2|all:LAS,PHX", "PHX|Phoenix|Phoenix Sky Harbor"]
+    assert len(day_checks(fetch, docs, with_graph=False)) == 3

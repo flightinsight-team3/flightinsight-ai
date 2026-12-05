@@ -88,11 +88,11 @@ def test_month_filter_is_a_parameter():
         ({"by": "airline", "metric": "delay"}, "metric must be"),
         ({"by": "airline", "order": "top"}, "order must be"),
         ({"by": "airline", "top_n": 0}, "top_n"),
-        ({"by": "airline", "start_month": 202403, "end_month": 202401}, "after"),
+        ({"by": "airline", "start": 202403, "end": 202401}, "after"),
     ],
 )
 def test_bad_arguments_raise(kwargs, message):
-    kwargs.setdefault("start_month", 202401)
+    kwargs.setdefault("start", 202401)
     with pytest.raises(ValueError, match=message):
         get_delay_breakdown(container=FakeContainer(), **kwargs)
 

@@ -7,6 +7,12 @@ every answer reports, e.g. January 2024). With only 30 airports that is under 90
 reads a year's edges once (cached for a few minutes) and answers in Python. Connections are
 historical network paths, not bookable itineraries.
 
+The edges add up every loaded month. For a question about other dates (January, or January
+5-10) the graph still decides which airports connect, and each route's flights, on-time rate
+and delay are recounted for those dates: from the monthly Cosmos route documents for whole
+months, from the flight rows in Azure SQL for any other range. Routes with no flights in the
+range are left out.
+
 Same idea as find_alternative_routes in cosmos/graph_queries.py, but it uses the settings the
 Function App and Bicep define (COSMOS_GREMLIN_*), takes a client so tests can pass a fake, and
 reads raw edges so a missing property does not fail the whole query.
@@ -25,6 +31,9 @@ from dataclasses import dataclass
 from datetime import date
 
 from app.names import AIRPORTS, resolve_airports
+from app.tools import flight_stats
+from app.tools.period import Period, coverage_note, parse_period
+from app.tools.stats import Sums
 
 DEFAULT_YEAR = 2024
 KINDS = ("nonstop", "hubs", "connections")
@@ -153,35 +162,112 @@ def query_route_network(
     origin: str | None = None,
     dest: str | None = None,
     top_n: int = 10,
+    start: int | str | None = None,
+    end: int | str | None = None,
     *,
     edges: list[Edge] | None = None,
+    container=None,
+    fetch=None,
 ) -> dict:
     """kind = "nonstop" (needs origin), "hubs", or "connections" (needs origin and dest).
 
-    Cities with several airports (New York) count all of them."""
+    Cities with several airports (New York) count all of them. start/end (optional): dates
+    (2024-01-05) or months (202401); without them every loaded month counts."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}, got {kind!r}")
     if not isinstance(top_n, int) or not 1 <= top_n <= MAX_TOP_N:
         raise ValueError(f"top_n must be an integer from 1 to {MAX_TOP_N}, got {top_n!r}")
+    asked = parse_period(start, end) if start not in (None, "") else None
     if edges is None:
         edges = load_edges()
+    extra: dict = {}
+    if asked is None:
+        covered = period(edges)
+    else:
+        edges, note = edges_for(asked, edges, container=container, fetch=fetch)
+        covered = asked.label
+        if note and edges:
+            extra["data_note"] = note
+    result = _answer(kind, origin, dest, top_n, edges, covered)
+    return result | extra
+
+
+def _answer(kind, origin, dest, top_n, edges: list[Edge], covered: str) -> dict:
     if kind == "hubs":
-        return {"kind": kind, "period": period(edges), "hubs": hubs(edges)[:top_n]}
+        return {"kind": kind, "period": covered, "hubs": hubs(edges)[:top_n]}
     if not origin:
         raise ValueError(f"kind={kind!r} needs an origin airport or city")
     origins = resolve_airports(origin)
     if kind == "nonstop":
         found = nonstop(origins, edges)
-        return {"kind": kind, "period": period(edges), "origin_airports": origins,
+        return {"kind": kind, "period": covered, "origin_airports": origins,
                 "destinations_total": len(found), "destinations": found[:top_n]}  # fmt: skip
     if not dest:
         raise ValueError("kind='connections' needs a dest airport or city")
     dests = resolve_airports(dest)
     direct, one_stop = connections(origins, dests, edges)
-    return {"kind": kind, "period": period(edges), "origin_airports": origins,
+    return {"kind": kind, "period": covered, "origin_airports": origins,
             "dest_airports": dests, "direct": direct, "one_stop_total": len(one_stop),
             "one_stop": one_stop[:top_n],
             "note": "historical network paths, not bookable itineraries"}  # fmt: skip
+
+
+def edges_for(
+    asked: Period, edges: list[Edge], *, container=None, fetch=None
+) -> tuple[list[Edge], str | None]:
+    """The graph's routes with flights, on-time rate and delay recounted for the dates asked;
+    routes without flights then are dropped. Also a note when the data covers fewer dates."""
+    if asked.whole_months:
+        stats, dates = _month_stats(asked, container)
+    else:
+        found = flight_stats.pair_stats(asked, fetch=fetch)
+        stats, dates = found["pairs"], found["dates"]
+    recounted = []
+    for e in edges:
+        pair = stats.get((e.origin, e.dest))
+        if not pair or not pair["flights"]:
+            continue
+        sums = Sums()
+        sums.add(pair)
+        s = sums.stats()
+        recounted.append(Edge(e.origin, e.dest, s["flights"], s["on_time_rate"],
+                              s["avg_arr_delay_min"], *dates))  # fmt: skip
+    return recounted, coverage_note(asked, *dates)
+
+
+def _month_stats(asked: Period, container) -> tuple[dict, tuple[int | None, int | None]]:
+    """Route totals added up over whole months from the Cosmos route documents."""
+    if container is None:
+        from app.asrs.store import route_container
+
+        container = route_container()
+    query = ("SELECT c.origin, c.dest, c.month_key, c.totals FROM c "
+             "WHERE c.month_key >= @start AND c.month_key <= @end")  # fmt: skip
+    parameters = [{"name": "@start", "value": asked.start_month},
+                  {"name": "@end", "value": asked.end_month}]  # fmt: skip
+    sums: dict[tuple[str, str], Sums] = {}
+    months: set[int] = set()
+    for doc in container.query_items(
+        query, parameters=parameters, enable_cross_partition_query=True
+    ):
+        months.add(doc["month_key"])
+        sums.setdefault((doc["origin"], doc["dest"]), Sums()).add(doc.get("totals") or {})
+    stats = {pair: _as_stats(s) for pair, s in sums.items()}
+    if not months:
+        return stats, (None, None)
+    counted = parse_period(min(months), max(months))
+    return stats, (counted.start_key, counted.end_key)
+
+
+def _as_stats(s: Sums) -> dict:
+    """Sums back to stats fields with unrounded rates, so they can be added again exactly."""
+    return {
+        "flights": s.flights,
+        "cancelled": s.cancelled,
+        "completed_flights": s.completed,
+        "on_time_rate": s.on_time / s.on_time_weight if s.on_time_weight else None,
+        "avg_arr_delay_min": s.delay_minutes / s.delay_weight if s.delay_weight else None,
+    }
 
 
 def nonstop(origins: list[str], edges: list[Edge]) -> list[dict]:

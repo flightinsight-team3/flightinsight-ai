@@ -65,7 +65,7 @@ def test_months_are_combined_by_flights_and_compared_with_clear():
 
 
 @pytest.mark.parametrize(
-    "args,message", [(("January",), "start_month"), ((202403, 202401), "after")]
+    "args,message", [(("January",), "start must be"), ((202403, 202401), "after")]
 )
 def test_bad_months_never_connect(args, message):
     def connect():

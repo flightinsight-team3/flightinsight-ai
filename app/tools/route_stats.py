@@ -1,12 +1,14 @@
-"""Route statistics from Cosmos route_summaries.
+"""Route statistics for whole months (Cosmos route_summaries) or any dates (Azure SQL).
 
-get_route_delay_stats: one route (airport codes); the team's NoSQL route query.
+get_route_delay_stats: one route (airport codes) and months; the team's NoSQL route query.
 It reuses the app's Cosmos connection (key or `az login`) and validates its input,
 because the arguments come from an LLM.
 get_city_route_stats: city names or codes; a city with several airports ("New York": EWR, JFK,
 LGA) queries every airport pair and adds a combined total per month. For the agent it also
 turns delay minutes into shares per cause and names the fields that are not loaded yet
-(delay_causes_min and best_departure_hours come from vw_route_summary).
+(delay_causes_min and best_departure_hours come from vw_route_summary). Any range that is not
+whole months (January 5-10) is added up from the flight rows instead (app.tools.flight_stats),
+one result for the whole range.
 """
 
 from __future__ import annotations
@@ -14,7 +16,9 @@ from __future__ import annotations
 import re
 
 from app.names import resolve_airports
-from app.tools.stats import NOT_LOADED, Sums, add_causes, cause_shares
+from app.tools import flight_stats
+from app.tools.period import Period, coverage_note, parse_period
+from app.tools.stats import CAUSES, NOT_LOADED, Sums, add_causes, cause_shares
 from etl.asrs_parse import parse_month
 
 AIRPORT = re.compile(r"[A-Z]{3}")
@@ -61,25 +65,73 @@ def get_route_delay_stats(
 def get_city_route_stats(
     origin: str,
     dest: str,
-    start_month: int | str,
-    end_month: int | str | None = None,
+    start: int | str,
+    end: int | str | None = None,
     *,
     lookup=get_route_delay_stats,
+    fetch=None,
 ) -> dict:
-    """Route stats between two cities or airports.
+    """Route stats between two cities or airports for whole months or any dates.
 
-    Returns {"origin_airports", "dest_airports", "routes": [documents with delay_causes_share
-    and not_loaded], and, when more than one airport pair is involved, "combined_by_month":
-    flight-weighted totals and summed delay causes per month}."""
+    start/end: dates (2024-01-05) or months (202401), see period.parse_period.
+    Whole months: {"period", "origin_airports", "dest_airports", "routes": [one document per
+    route and month, with delay_causes_share and not_loaded], and, when more than one airport
+    pair is involved, "combined_by_month": flight-weighted totals and causes per month}.
+    Other ranges: the same keys, with one entry per route for the whole range and "combined"
+    instead of "combined_by_month" (fetch: SQL runner for tests)."""
     origins, dests = resolve_airports(origin), resolve_airports(dest)
     pairs = [(o, d) for o in origins for d in dests if o != d]
     if not pairs:
         raise ValueError(f"origin and dest are the same airport ({origins[0]})")
-    routes = [describe(doc) for o, d in pairs for doc in lookup(o, d, start_month, end_month)]
-    result: dict = {"origin_airports": origins, "dest_airports": dests, "routes": routes}
+    period = parse_period(start, end)
+    result: dict = {"period": period.label, "origin_airports": origins, "dest_airports": dests}
+    if not period.whole_months:
+        return result | _routes_by_dates(period, pairs, fetch)
+    routes = [describe(doc) for o, d in pairs
+              for doc in lookup(o, d, period.start_month, period.end_month)]  # fmt: skip
+    result["routes"] = routes
     if len(pairs) > 1:
         result["combined_by_month"] = combine_by_month(routes)
     return result
+
+
+def _routes_by_dates(period: Period, pairs: list[tuple[str, str]], fetch) -> dict:
+    """One document-shaped entry per route for the whole date range, from Azure SQL."""
+    origins = sorted({o for o, _ in pairs})
+    dests = sorted({d for _, d in pairs})
+    found = flight_stats.route_stats(period, origins, dests, fetch=fetch)
+    routes, everything, causes = [], Sums(), {key: 0.0 for key in CAUSES}
+    for (o, d), route in sorted(found["routes"].items()):
+        if (o, d) not in pairs:
+            continue
+        totals = Sums()
+        for airline in route["by_airline"]:
+            totals.add(airline)
+            everything.add(airline)
+        add_causes(causes, route["delay_causes_min"])
+        p90 = route.get("p90_arr_delay_min")
+        routes.append(describe({
+            "id": f"{o}-{d}", "origin": o, "dest": d, "period": period.label,
+            "totals": {**totals.stats(), "p90_arr_delay_min": round(p90, 1) if p90 else None},
+            "by_airline": [{"carrier_code": a["carrier_code"], **_one(a)}
+                           for a in sorted(route["by_airline"], key=lambda a: -a["flights"])],
+            "delay_causes_min": {key: route["delay_causes_min"].get(key, 0) for key in CAUSES},
+            "best_departure_hours": flight_stats.best_hours(route["hours"]),
+        }))  # fmt: skip
+    result: dict = {"routes": routes}
+    if len(pairs) > 1 and routes:
+        result["combined"] = {"routes": [r["id"] for r in routes], **everything.stats(),
+                              "delay_causes_share": _shares(causes)}  # fmt: skip
+    note = coverage_note(period, *found["dates"])
+    if note and routes:
+        result["data_note"] = note
+    return result
+
+
+def _one(stats: dict) -> dict:
+    sums = Sums()
+    sums.add(stats)
+    return sums.stats()
 
 
 DETAIL_FIELDS = ("delay_causes_min", "best_departure_hours")
@@ -121,7 +173,7 @@ def combine_by_month(routes: list[dict]) -> list[dict]:
 
 
 def _shares(minutes: dict[str, float]) -> dict | str:
-    return cause_shares(minutes) or "no delay minutes this month"
+    return cause_shares(minutes) or "no delay minutes in this period"
 
 
 def airport(value: str, name: str) -> str:
