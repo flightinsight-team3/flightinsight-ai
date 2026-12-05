@@ -23,6 +23,10 @@ param sqlAdminLogin string = 'fiadmin'
 @description('SQL administrator password. Comes from the GitHub secret SQL_ADMIN_PASSWORD, never committed.')
 param sqlAdminPassword string
 
+@secure()
+@description('Gemini API key for the Streamlit app (GOOGLE_API_KEY). Comes from the GitHub secret GOOGLE_API_KEY, never committed.')
+param googleApiKey string
+
 param tags object = {
   project: 'flightinsight'
   team: 'team3'
@@ -177,6 +181,15 @@ resource sqlPasswordSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   }
 }
 
+// Read by the Streamlit app's Container App as a Key Vault secret reference (see containerapps.bicep).
+resource googleApiKeySecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: kv
+  name: 'google-api-key'
+  properties: {
+    value: googleApiKey
+  }
+}
+
 // ---------------------------------------------------------------- Data Factory
 // Git integration lives here so redeploying never disconnects ADF from the repo.
 // The publish branch (adf_publish) is stored in adf/publish_config.json, not here.
@@ -216,6 +229,10 @@ module cosmosNoSql 'nosql.bicep' = {
       adf.identity.principalId
       functionApp.identity.principalId
     ]
+    // The Streamlit app only reads route_summaries and asrs_reports.
+    dataReaderPrincipalIds: [
+      aiPlatform.outputs.appPrincipalId
+    ]
   }
 }
 
@@ -232,13 +249,19 @@ module cosmosGraph 'graph.bicep' = {
   }
 }
 
-// ---------------------------------------------------------------- AI module (Ollama, Streamlit later)
+// ---------------------------------------------------------------- AI module (Ollama + Streamlit)
+// Cosmos/SQL endpoints are built from names (not module outputs) to avoid a dependency cycle,
+// same reasoning as the Function App's app settings below.
 module aiPlatform 'containerapps.bicep' = {
   name: 'ai-platform'
   params: {
     location: location
     prefix: prefix
     tags: tags
+    keyVaultUri: kv.properties.vaultUri
+    cosmosNoSqlEndpoint: 'https://${names.cosmosNoSql}.documents.azure.com:443/'
+    cosmosGraphEndpoint: 'wss://${names.cosmosGraph}.gremlin.cosmos.azure.com:443/'
+    sqlServerFqdn: sqlHost
   }
 }
 
@@ -391,6 +414,17 @@ resource funcKv 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
+// The Streamlit app reads GOOGLE_API_KEY and the Cosmos Gremlin key as Key Vault secret references.
+resource appKv 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(kv.id, aiPlatform.name, roleIds.keyVaultSecretsUser)
+  scope: kv
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.keyVaultSecretsUser)
+    principalId: aiPlatform.outputs.appPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
 // ---------------------------------------------------------------- Team member access
 // Jing Chen (ASRS/AI module, jchen-* branches) needs to read raw/ locally to test asrs/ingest
 // against real CSVs. Scoped to the raw container only, not the whole storage account.
@@ -434,3 +468,4 @@ output cosmosGraphName string = names.cosmosGraph
 output containerRegistryName string = aiPlatform.outputs.registryName
 output containerRegistryLoginServer string = aiPlatform.outputs.registryLoginServer
 output ollamaFqdn string = aiPlatform.outputs.ollamaFqdn
+output appFqdn string = aiPlatform.outputs.appFqdn

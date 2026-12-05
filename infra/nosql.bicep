@@ -13,6 +13,9 @@ param enableFreeTier bool = true
 @description('Managed identity principal IDs that get read/write access to documents (Cosmos data-plane RBAC).')
 param dataContributorPrincipalIds array = []
 
+@description('Managed identity principal IDs that get read-only access to documents (Cosmos data-plane RBAC).')
+param dataReaderPrincipalIds array = []
+
 @description('Key Vault to store the account key in. Empty = skip.')
 param keyVaultName string = ''
 
@@ -119,8 +122,9 @@ resource asrsReports 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/contain
   }
 }
 
-// Cosmos DB Built-in Data Contributor: read/write documents without account keys.
+// Cosmos DB built-in roles: read/write and read-only, both without account keys.
 var dataContributorRoleId = '00000000-0000-0000-0000-000000000002'
+var dataReaderRoleId = '00000000-0000-0000-0000-000000000001'
 
 resource dataContributors 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2024-11-15' = [
   for principalId in dataContributorPrincipalIds: {
@@ -128,6 +132,18 @@ resource dataContributors 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignme
     name: guid(account.id, principalId, dataContributorRoleId)
     properties: {
       roleDefinitionId: '${account.id}/sqlRoleDefinitions/${dataContributorRoleId}'
+      principalId: principalId
+      scope: account.id
+    }
+  }
+]
+
+resource dataReaders 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2024-11-15' = [
+  for principalId in dataReaderPrincipalIds: {
+    parent: account
+    name: guid(account.id, principalId, dataReaderRoleId)
+    properties: {
+      roleDefinitionId: '${account.id}/sqlRoleDefinitions/${dataReaderRoleId}'
       principalId: principalId
       scope: account.id
     }

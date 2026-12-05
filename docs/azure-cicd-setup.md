@@ -53,6 +53,7 @@ Repository → *Settings* → *Environments* → `core`.
 | `SQL_ADMIN_PASSWORD` | Strong password; avoid `;` `'` `"` `{` `}` |
 | `SQL_CONNECTION_STRING_PROD` | `Server=tcp:sql-fi-ca-wbl5sr.database.windows.net,1433;Database=flightinsight;User ID=fiadmin;Password=<password>;Encrypt=True;Connection Timeout=120;` |
 | `SQL_CONNECTION_STRING_DEV` | Same with `Database=flightinsight-dev` |
+| `GOOGLE_API_KEY` | Gemini API key for the Streamlit app, from https://aistudio.google.com/apikey; stored in Key Vault as `google-api-key`, never committed |
 
 ## Part C — deploy
 
@@ -63,7 +64,8 @@ Repository → *Settings* → *Environments* → `core`.
 5. Actions → **Deploy Functions** → Run workflow.
 
 Key Vault holds every connection secret the code needs: `sql-odbc-flightinsight`, `sql-odbc-flightinsight-dev`,
-`cosmos-nosql-key` (laptop scripts only), `cosmos-graph-key` (Gremlin has key auth only).
+`cosmos-nosql-key` (laptop scripts only), `cosmos-graph-key` (Gremlin has key auth only),
+`google-api-key` (the Streamlit app's Gemini key).
 
 ## Troubleshooting
 

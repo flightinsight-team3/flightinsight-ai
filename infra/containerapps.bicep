@@ -1,12 +1,13 @@
-// Container Registry + Container Apps environment for the AI module (Ollama embeddings now,
-// the Streamlit UI later). Used as a module by core.bicep.
+// Container Registry + Container Apps environment for the AI module: Ollama embeddings and the
+// Streamlit chat UI. Used as a module by core.bicep.
 //
-// Ollama's ingress is external, not VNet-restricted: the Function App (asrs/embed) is not itself
-// in this Container Apps environment, and reaching a truly internal-only app from it would need
-// a custom VNet (two subnets: one for this environment, one for the Function App's VNet
-// integration) plus a private DNS zone. Ollama only serves embeddings (no sensitive data), so
-// that networking build-out is deferred; this can be tightened later with ingress IP
-// restrictions if needed.
+// Ollama's ingress is external, not VNet-restricted or IP-allowlisted: the Function App
+// (asrs/embed) and the Streamlit app both have no fixed outbound IP to allow (Flex Consumption
+// and Container Apps don't offer one without a VNet), so a real network restriction needs the
+// same custom VNet (two subnets plus a private DNS zone) that a fully internal setup would.
+// That's deferred; see the "no IP allowlist" row in docs/architecture.md's decisions table for
+// why that's an acceptable risk here (the model is baked into the image with no volume, so
+// tampering self-heals on the next scale-to-zero).
 //
 // Bootstrapping note: on a brand new resource group, override `ollamaImage` to a public
 // placeholder for the first deploy, since the registry (and this deploy's own default image
@@ -34,6 +35,28 @@ param registryName string = 'acr${prefix}${take(uniqueString(resourceGroup().id)
 
 @description('Ollama container image. Defaults to this same deploy\'s own registry (see the bootstrapping note above) -- the first deploy to a brand new resource group needs this overridden to a public placeholder until the real image has been pushed.')
 param ollamaImage string = '${registryName}.azurecr.io/ollama:latest'
+
+@description('Minimum Ollama replicas. 0 scales to zero when idle (no cost, but the first question after a gap waits about a minute for a cold start); set to 1 before a demo.')
+param ollamaMinReplicas int = 0
+
+@description('Streamlit chat app image. Same bootstrapping note as ollamaImage -- the first deploy needs a real image pushed and this overridden to a public placeholder.')
+param appImage string = '${registryName}.azurecr.io/flightinsight-app:latest'
+
+@description('Key Vault URI (vault.properties.vaultUri), for the app\'s GOOGLE_API_KEY and the Cosmos Gremlin read-only key. The app\'s managed identity needs Key Vault Secrets User on this vault.')
+param keyVaultUri string
+
+@description('Cosmos DB for NoSQL endpoint and database, for the app\'s route/ASRS lookups (managed identity, no key).')
+param cosmosNoSqlEndpoint string
+param cosmosNoSqlDatabase string = 'flightinsight'
+
+@description('Cosmos DB Gremlin (graph) endpoint, database and graph name, for the app\'s route network tool. The key itself is read from Key Vault (cosmos-graph-key).')
+param cosmosGraphEndpoint string
+param cosmosGraphDatabase string = 'flightinsight'
+param cosmosGraphGraph string = 'route_network'
+
+@description('Azure SQL server FQDN and database, for the app\'s flight lookup and weather tools (managed identity; needs a db_datareader user granted with T-SQL, since Azure SQL has no ARM role assignments -- see docs/azure-cicd-setup.md). The flight data is loaded in flightinsight-dev, not the empty flightinsight (prod) database.')
+param sqlServerFqdn string
+param sqlDatabase string = 'flightinsight-dev'
 
 param tags object = {
   project: 'flightinsight'
@@ -94,6 +117,9 @@ resource ollama 'Microsoft.App/containerApps@2026-07-01' = {
   tags: tags
   properties: {
     environmentId: environment.id
+    // Pinned explicitly: left out, a redeploy's what-if shows the RP dropping it, since this
+    // environment (unlike a plain Consumption-only one) has named workload profiles.
+    workloadProfileName: 'Consumption'
     configuration: {
       ingress: {
         external: true
@@ -123,7 +149,70 @@ resource ollama 'Microsoft.App/containerApps@2026-07-01' = {
         }
       ]
       scale: {
-        minReplicas: 0
+        minReplicas: ollamaMinReplicas
+        maxReplicas: 1
+      }
+    }
+  }
+}
+
+// Streamlit chat UI + LangChain agent. Reads Cosmos (NoSQL and Gremlin) and Azure SQL read-only,
+// and calls Ollama for question embeddings -- all with its own managed identity, no stored keys
+// except the two secrets Azure SQL and Cosmos Gremlin have no managed-identity story for.
+resource app 'Microsoft.App/containerApps@2026-07-01' = {
+  name: 'ca-${prefix}-app'
+  location: location
+  tags: tags
+  identity: { type: 'SystemAssigned' }
+  properties: {
+    environmentId: environment.id
+    workloadProfileName: 'Consumption'
+    configuration: {
+      ingress: {
+        external: true
+        targetPort: 8501
+        transport: 'auto'
+      }
+      secrets: [
+        { name: 'acr-password', value: registry.listCredentials().passwords[0].value }
+        { name: 'google-api-key', keyVaultUrl: '${keyVaultUri}secrets/google-api-key', identity: 'system' }
+        { name: 'cosmos-graph-key', keyVaultUrl: '${keyVaultUri}secrets/cosmos-graph-key', identity: 'system' }
+      ]
+      registries: [
+        {
+          server: registry.properties.loginServer
+          username: registry.listCredentials().username
+          passwordSecretRef: 'acr-password'
+        }
+      ]
+    }
+    template: {
+      containers: [
+        {
+          name: 'app'
+          image: appImage
+          resources: {
+            cpu: json('1.0')
+            memory: '2Gi'
+          }
+          env: [
+            { name: 'COSMOS_NOSQL_ENDPOINT', value: cosmosNoSqlEndpoint }
+            { name: 'COSMOS_NOSQL_DATABASE', value: cosmosNoSqlDatabase }
+            { name: 'COSMOS_GREMLIN_ENDPOINT', value: cosmosGraphEndpoint }
+            { name: 'COSMOS_GREMLIN_DATABASE', value: cosmosGraphDatabase }
+            { name: 'COSMOS_GREMLIN_GRAPH', value: cosmosGraphGraph }
+            { name: 'COSMOS_GREMLIN_KEY', secretRef: 'cosmos-graph-key' }
+            { name: 'SQL_SERVER', value: sqlServerFqdn }
+            { name: 'SQL_DATABASE', value: sqlDatabase }
+            { name: 'EMBEDDING_BASE_URL', value: 'https://${ollama.properties.configuration.ingress.fqdn}' }
+            { name: 'GOOGLE_API_KEY', secretRef: 'google-api-key' }
+            { name: 'GEMINI_MODEL', value: 'gemini-3.5-flash-lite' }
+            { name: 'GEMINI_FALLBACK_MODELS', value: 'gemini-3.1-flash-lite' }
+          ]
+        }
+      ]
+      scale: {
+        minReplicas: 1
         maxReplicas: 1
       }
     }
@@ -135,3 +224,6 @@ output registryLoginServer string = registry.properties.loginServer
 output environmentName string = environment.name
 output ollamaName string = ollama.name
 output ollamaFqdn string = ollama.properties.configuration.ingress.fqdn
+output appName string = app.name
+output appFqdn string = app.properties.configuration.ingress.fqdn
+output appPrincipalId string = app.identity.principalId

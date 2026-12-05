@@ -74,8 +74,9 @@ Then set `SQL_SERVER` and `SQL_DATABASE` in `.env`. The flight data is in `fligh
 now (the prod database `flightinsight` has no flights yet), so use `SQL_DATABASE=flightinsight-dev`.
 
 - **Database access:** your account needs a `db_datareader` user in the database, or must be the
-  server's Microsoft Entra admin. The Entra admin (Jing Chen) was set by hand with the Azure CLI
-  and is not in the Bicep templates yet, so a redeploy of the SQL server could remove it.
+  server's Microsoft Entra admin (Jinkun Zhao, set in `infra/core.bicep`). Ask the admin to run
+  `CREATE USER [you@northeastern.edu] FROM EXTERNAL PROVIDER; ALTER ROLE db_datareader ADD MEMBER [you@northeastern.edu];`
+  against the database.
 - **Firewall:** your IP needs a rule on the SQL server: Azure portal → SQL server → Networking →
   Add your client IPv4 address → Save. Your IP changes when you change networks (home, campus),
   so add a new rule then. A "Client with IP address ... is not allowed" error means this.
