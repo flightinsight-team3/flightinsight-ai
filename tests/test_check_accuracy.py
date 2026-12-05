@@ -62,14 +62,16 @@ def test_sql_checks_use_the_rows():
 
     def fetch(query, *params):
         if query == FLIGHT_SQL:
-            return [{"origin": "SLC", "dest": "MIA", "dep_delay_min": 106,
-                     "arr_delay_min": 86}] if params[1] == "172" else []  # fmt: skip
+            leg = {"origin": "SLC", "dest": "MIA", "dep_delay_min": 106, "arr_delay_min": 86,
+                   "sched_dep_local": "2024-01-15T07:59:00"}  # fmt: skip
+            return [leg] if params[1] == "172" else []
         return [
             {"condition": "Snow", "completed": 10, "on_time": 4, "arr_delay_total": 600},
             {"condition": "Clear", "completed": 100, "on_time": 80, "arr_delay_total": 700},
         ]
 
-    flight, missing, snow = sql_checks(fetch)
+    flight, local, missing, snow = sql_checks(fetch)
+    assert local.expected == ["9:45"] and "leave Salt Lake City" in local.question
     assert flight.expected[2:] == ["86"] and flight.expected[0].startswith("SLC|")
     assert found(missing.expected[0], "AA 100 is not in the loaded data.")
     assert snow.expected == ["53.0"] and "snow 60.0 min, clear 7.0 min" in snow.note

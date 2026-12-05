@@ -61,8 +61,13 @@ def test_runs_the_function_with_parameters_and_groups_the_row():
     assert result["date"] == "2024-01-15"
     [leg] = result["legs"]
     assert leg["status"] == "Delayed" and leg["arrival_delay_min"] == 35
-    assert leg["scheduled_departure_local"] == "08:00:00"
-    assert leg["times_utc"]["actual_departure"] == "2024-01-15T13:42:00"
+    assert leg["local_times"] == {  # JFK departures in EST, LAX arrivals in PST
+        "scheduled_departure": "2024-01-15 08:00 EST",
+        "actual_departure": "2024-01-15 08:42 EST",
+        "scheduled_arrival": "2024-01-15 11:30 PST",
+        "actual_arrival": "2024-01-15 12:05 PST",
+    }
+    assert "times_utc" not in leg
     assert leg["delay_causes_min"] == {"airline": 20, "air_traffic_system": 15}
     assert leg["weather"]["origin"] == {"temperature_f": 28.4, "wind_speed_mph": 17.0,
                                         "visibility_mi": 2.5, "conditions": "-SN"}  # fmt: skip

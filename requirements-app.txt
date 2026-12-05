@@ -9,5 +9,6 @@ streamlit>=1.67
 azure-cosmos
 azure-identity
 requests
+tzdata  # time zones for zoneinfo where the OS has none (slim container images)
 gremlinpython
 pyodbc  # Azure SQL flight lookup; needs the Microsoft ODBC Driver 18 for SQL Server

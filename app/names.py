@@ -6,6 +6,9 @@ The airport codes must match functions/etl/config.py TOP30_AIRPORTS (a test chec
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
 # IATA code -> (city, airport name)
 AIRPORTS: dict[str, tuple[str, str]] = {
     "ATL": ("Atlanta", "Hartsfield-Jackson Atlanta"),
@@ -39,6 +42,38 @@ AIRPORTS: dict[str, tuple[str, str]] = {
     "SLC": ("Salt Lake City", "Salt Lake City"),
     "TPA": ("Tampa", "Tampa"),
 }
+
+# IATA code -> IANA time zone, from airportsdata as in the ETL's UTC conversion (a test checks).
+# Answers show every time in the local time of its airport, so the LLM never converts zones.
+TIME_ZONES: dict[str, str] = {
+    "ATL": "America/New_York", "AUS": "America/Chicago", "BNA": "America/Chicago",
+    "BOS": "America/New_York", "BWI": "America/New_York", "CLT": "America/New_York",
+    "DCA": "America/New_York", "DEN": "America/Denver", "DFW": "America/Chicago",
+    "DTW": "America/New_York", "EWR": "America/New_York", "FLL": "America/New_York",
+    "IAD": "America/New_York", "IAH": "America/Chicago", "JFK": "America/New_York",
+    "LAS": "America/Los_Angeles", "LAX": "America/Los_Angeles", "LGA": "America/New_York",
+    "MCO": "America/New_York", "MDW": "America/Chicago", "MIA": "America/New_York",
+    "MSP": "America/Chicago", "ORD": "America/Chicago", "PHL": "America/New_York",
+    "PHX": "America/Phoenix", "SAN": "America/Los_Angeles", "SEA": "America/Los_Angeles",
+    "SFO": "America/Los_Angeles", "SLC": "America/Denver", "TPA": "America/New_York",
+}  # fmt: skip
+
+
+def local_time(utc: str | datetime | None, airport: str) -> str | None:
+    """A UTC time as the airport's local time with its zone: "2024-01-15 09:45 MST".
+    Daylight saving is handled by zoneinfo (MDT in summer). None stays None; an airport outside
+    the 30 keeps UTC, labelled as such."""
+    if utc in (None, ""):
+        return None
+    moment = utc if isinstance(utc, datetime) else datetime.fromisoformat(str(utc))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    zone = TIME_ZONES.get(str(airport or "").upper())
+    if zone is None:
+        return f"{moment.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
+    local = moment.astimezone(ZoneInfo(zone))
+    return f"{local:%Y-%m-%d %H:%M} {local.tzname()}"
+
 
 # Other ways people name a city -> the city as written in AIRPORTS
 CITY_ALIASES = {

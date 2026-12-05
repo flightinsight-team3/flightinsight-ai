@@ -3,7 +3,10 @@
 fn_flight_status (sql/FlightInsight/Functions/) returns one row per leg, with scheduled and
 actual times, delays, status, delay causes and the weather at both airports. This tool checks
 the LLM's arguments, runs the function with query parameters and groups each row so the answer
-is easy to read. Times are UTC except the scheduled local departure time.
+is easy to read. The database keeps times in UTC (to match flights with hourly weather); this
+tool shows each one in the local time of its airport, with the zone ("2024-01-15 09:45 MST"):
+departures at the origin, arrivals at the destination. The LLM gets no UTC times, so it never
+converts time zones itself.
 """
 
 from __future__ import annotations
@@ -11,7 +14,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 
-from app.names import AIRLINES
+from app.names import AIRLINES, local_time
 from app.sql import fetch_rows
 
 # Optional carrier prefix (a carrier code has a letter: AA, B6, 9E), then the number.
@@ -62,12 +65,11 @@ def leg(row: dict) -> dict:
         "dest": row.get("dest"),
         "dest_city": row.get("dest_city"),
         "status": row.get("status"),
-        "scheduled_departure_local": row.get("sched_dep_local"),
-        "times_utc": {
-            "scheduled_departure": row.get("sched_dep_utc"),
-            "actual_departure": row.get("actual_dep_utc"),
-            "scheduled_arrival": row.get("sched_arr_utc"),
-            "actual_arrival": row.get("actual_arr_utc"),
+        "local_times": {  # departures at the origin airport, arrivals at the destination
+            "scheduled_departure": local_time(row.get("sched_dep_utc"), row["origin"]),
+            "actual_departure": local_time(row.get("actual_dep_utc"), row["origin"]),
+            "scheduled_arrival": local_time(row.get("sched_arr_utc"), row["dest"]),
+            "actual_arrival": local_time(row.get("actual_arr_utc"), row["dest"]),
         },
         "departure_delay_min": row.get("dep_delay_min"),
         "arrival_delay_min": row.get("arr_delay_min"),

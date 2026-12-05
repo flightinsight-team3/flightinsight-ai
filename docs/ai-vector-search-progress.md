@@ -5,7 +5,7 @@ As of 2026-12-05 · Owner: Jing Chen (AI & Vector Search, integration lead)
 The ASRS safety-report pipeline and the chat agent now work end to end:
 1,291 NASA ASRS reports are embedded in Cosmos DB, a LangChain agent answers questions with
 up to six tools, and a Streamlit UI runs locally. The statistics tools answer any date range,
-from whole months to a few days (January 5–10). In an accuracy check of 21 questions (route
+from whole months to a few days (January 5–10). In an accuracy check of 22 questions (route
 statistics, the route network graph, flight lookup, weather, date ranges and safety reports),
 every answer had the right numbers (see [Accuracy check](#accuracy-check)).
 Which questions the assistant can answer today, and who needs to do what for the rest, is in
@@ -61,7 +61,7 @@ All 19 modules are done. 249 unit tests pass and `ruff check` passes.
 | Streamlit UI | `app/ui/streamlit_app.py` | Chat UI; cited safety reports appear as cards (ACN, month, aircraft, synopsis); each answer also shows its tool calls, arguments, results and time | Run locally |
 | LLM comparison | `scripts/compare_llms.py` | Asks each model the same questions and writes a comparison table | One full run |
 | Date ranges | `app/tools/period.py`, `app/tools/flight_stats.py` | Route statistics, delay rankings, weather impact and the route network for any dates: whole months from the Cosmos route documents, other ranges (January 5–10) added up from the flight rows in Azure SQL (`dbo.vw_flights`) | Works; 1.6–4 s per question for a date range (about a minute more if the database is paused) |
-| Accuracy check | `scripts/check_accuracy.py` | Asks 21 questions and compares the answers with values computed straight from the Cosmos documents and Azure SQL tables | 21 of 21 passed with `gemini-3.5-flash-lite` |
+| Accuracy check | `scripts/check_accuracy.py` | Asks 22 questions and compares the answers with values computed straight from the Cosmos documents and Azure SQL tables | 22 of 22 passed with `gemini-3.5-flash-lite` |
 
 Cosmos access uses each person's Entra ID login (`az login`) with the Cosmos DB Built-in Data
 Contributor role, so no account key is needed. App dependencies are in `requirements-app.txt`;
@@ -106,16 +106,17 @@ must be embedded with the same model as the reports.
 
 ## Accuracy check
 
-`scripts/check_accuracy.py` asks the agent 21 questions in one run and checks each answer for
+`scripts/check_accuracy.py` asks the agent 22 questions in one run and checks each answer for
 the values the question asks about. The expected values are computed with separate, simple
 arithmetic, not with the agent's tools: route statistics and route network answers from the
 Cosmos route documents (the graph is built from the same data), flight lookup and the date-range
 questions from the Azure SQL fact and dimension tables, and weather from `dbo.vw_flights` row
 by row. Graph or SQL questions are left out when that source is not configured.
 
-Result with `gemini-3.5-flash-lite` on 2026-12-05: **21 of 21** answers had every expected
-value on the first run, 2.9 to 8.5 s per question (the safety question took 60 s once while the
-cloud Ollama started). The five date-range questions (17–21) show why monthly numbers are not
+Result with `gemini-3.5-flash-lite` on 2026-12-05: **22 of 22** answers had every expected
+value, 3.4 to 9.6 s per question (the safety question took about 60 s while the cloud Ollama
+started). Question 14 was added after an answer gave a UTC time as local time (see local times
+under flight lookup below); it now passes. The five date-range questions (17–21) show why monthly numbers are not
 enough: from January 5 to 10, Seattle to Miami nonstop was 33% on time (60% for all of
 January), and the best one-stop route went via San Diego instead of Minneapolis.
 
@@ -150,14 +151,15 @@ retries.
 | 11 | Which airports are the biggest hubs? | Graph: top hub |
 | 12 | How do I connect from Seattle to Miami? | Graph: says there is a nonstop, and the best one-stop airport |
 | 13 | Was AA 172 late on January 15, 2024? Why? | SQL: origin, destination and arrival delay |
-| 14 | Was AA 100 late on January 15, 2024? | SQL: the flight is not in the data, and the answer says so |
-| 15 | How much longer are delays on snowy days in January 2024? | SQL: extra arrival delay compared with clear weather |
-| 16 | How on time were Seattle to New York flights from January 5 to 10, 2024? | Days: combined on-time rate |
-| 17 | Which airline had the longest average arrival delays from January 15 to 21, 2024? | Days: airline and minutes |
-| 18 | How much longer were delays on snowy days from January 8 to 14, 2024? | Days: extra arrival delay compared with clear weather |
-| 19 | How do I connect from Seattle to Miami between January 5 and 10, 2024? | Days + graph: says there is a nonstop, and the best one-stop airport for those days |
-| 20 | Where could I fly nonstop from Denver between February 1 and 7, 2024? | Days + graph: number of destinations (or every one listed) and the busiest |
-| 21 | What risks do pilots report when flights are delayed? | Cites at least one ASRS report from the search |
+| 14 | What time did AA 172 actually leave Salt Lake City on January 15, 2024, local time? | SQL: departure in Salt Lake City local time (9:45 AM), never UTC; expected value from BTS's local schedule plus the delay |
+| 15 | Was AA 100 late on January 15, 2024? | SQL: the flight is not in the data, and the answer says so |
+| 16 | How much longer are delays on snowy days in January 2024? | SQL: extra arrival delay compared with clear weather |
+| 17 | How on time were Seattle to New York flights from January 5 to 10, 2024? | Days: combined on-time rate |
+| 18 | Which airline had the longest average arrival delays from January 15 to 21, 2024? | Days: airline and minutes |
+| 19 | How much longer were delays on snowy days from January 8 to 14, 2024? | Days: extra arrival delay compared with clear weather |
+| 20 | How do I connect from Seattle to Miami between January 5 and 10, 2024? | Days + graph: says there is a nonstop, and the best one-stop airport for those days |
+| 21 | Where could I fly nonstop from Denver between February 1 and 7, 2024? | Days + graph: number of destinations (or every one listed) and the busiest |
+| 22 | What risks do pilots report when flights are delayed? | Cites at least one ASRS report from the search |
 
 ## Remaining work
 
@@ -253,15 +255,15 @@ sample data, waiting on data or access · Partial = works with limits.
 | 2a | Delay statistics | "Which airline had the most delays in January?" | `get_delay_breakdown` | Works | Accuracy check: Envoy Air, 17.6 min average arrival delay in January 2024, matching the Cosmos documents. | — |
 | 2b | Delay statistics | "How much longer are delays on snowy days?" | `get_weather_impact` | Works | Reads `dbo.vw_weather_impact` (Chi Zhang's view) and compares each weather condition with clear weather; tested with Gemini on real data: in January 2024 flights leaving in snow arrived 60.6 min late on average, 53.3 min more than in clear weather; on time 37.08% vs 77.48%; cancelled 10.98%. All 30 airports together (the view has no per-airport split). | — |
 | 2c | Delay statistics | "Which airport is the worst for delays, and why?" | `get_delay_breakdown` | Works | Tested with Gemini on real data: Miami in February 2024, 12.6 min, late-arriving aircraft 40.2% and airline 35.0% of delay minutes, matching the documents. | — |
-| 3 | Flight lookup | "Was AA 172 late on January 15, 2024? Why?" | `lookup_flight` | Works | Calls `dbo.fn_flight_status` (Chi Zhang, #34). Tested with Gemini on real data: Salt Lake City to Miami, left 106 min and arrived 86 min late, all 86 min caused by the airline, clear weather at both ends. A flight not in the data (AA 100) is reported as not found. | — |
+| 3 | Flight lookup | "Was AA 172 late on January 15, 2024? Why?" | `lookup_flight` | Works | Calls `dbo.fn_flight_status` (Chi Zhang, #34). Tested with Gemini on real data: Salt Lake City to Miami, left 106 min and arrived 86 min late, all 86 min caused by the airline, clear weather at both ends. A flight not in the data (AA 100) is reported as not found. Times are shown in each airport's local time with the zone (left Salt Lake City 9:45 AM MST, arrived Miami 4:08 PM EST); the tool converts them from the stored UTC with `zoneinfo` (daylight saving included), so the LLM never converts zones. Checked on all 392,397 flights: the converted scheduled departure equals BTS's local time every time. | — |
 | 4a | Route network | "Where can I fly nonstop from Denver?" | `query_route_network` | Works | Tested with Gemini on the real graph: 29 nonstop destinations from Denver in January–February 2024 (Phoenix, Las Vegas and Salt Lake City busiest), matching the Cosmos documents. | — |
 | 4b | Route network | "Which airports are the biggest hubs?" | `query_route_network` | Works | Tested with Gemini: Atlanta (22,450 departures in January–February) and Denver (20,408) lead, matching the documents. Hubs are ranked by number of nonstop destinations, then departures. | — |
 | 4c | Route network | "How do I connect from Seattle to Miami?" | `query_route_network` | Works | Tested with Gemini: nonstop 71.19% on time, 1.31 min average delay in January–February (matches the documents); best one-stop via Phoenix, 70.61% chance both legs are on time. | — |
 | 5 | Safety reports | "What risks do crews report when flights are delayed?" | `search_safety_reports` | Works | 1,291 ASRS reports (January–March 2024) with vectors. Airport filters match few reports because ASRS removes most airport names. | — |
 | 6 | Combined question | "Was Seattle to New York on time in January, and is there a better connection?" | several tools in one answer | Works | Tested with Gemini: route stats (79.56%, 6.3 min) and one-stop connections in one answer, ending with a fair comparison with nonstop. | — |
 | 7 | City name → airport code | "Seattle" → `SEA`, "New York" → EWR, JFK, LGA | `app/names.py` + prompt | Works | The 30 airports and their cities are in the prompt; the route tool accepts city names. | — |
-| 8 | Time expressions | "January", "winter", "January to March", "January 5 to 10" → a date range | LLM + prompt + `app/tools/period.py` | Works | "January to March" became 202401–202403 in tests. Days are passed as dates, never widened to whole months: route statistics, delay rankings, weather impact and the route network are recounted for exactly those days from Azure SQL (accuracy check questions 16–20). A range that runs past the loaded data says which dates were counted. Safety reports stay monthly: ASRS records only the month. | — |
-| 9 | Answers only from data | Every number comes from a tool result | Prompt rules | Works | Accuracy check: 21/21 with `gemini-3.5-flash-lite`. LLM comparison: Gemini 6/6, local qwen2.5:7b 5/6. | — |
+| 8 | Time expressions | "January", "winter", "January to March", "January 5 to 10" → a date range | LLM + prompt + `app/tools/period.py` | Works | "January to March" became 202401–202403 in tests. Days are passed as dates, never widened to whole months: route statistics, delay rankings, weather impact and the route network are recounted for exactly those days from Azure SQL (accuracy check questions 17–21). A range that runs past the loaded data says which dates were counted. Safety reports stay monthly: ASRS records only the month. | — |
+| 9 | Answers only from data | Every number comes from a tool result | Prompt rules | Works | Accuracy check: 22/22 with `gemini-3.5-flash-lite`. LLM comparison: Gemini 6/6, local qwen2.5:7b 5/6. | — |
 | 10 | Explain out-of-scope questions | "On-time rate in July 2024?", "Tomorrow's flights?", "Ticket prices?" | Prompt rules + live coverage | Works | The loaded months are read from Cosmos at start-up, so the answer names what is actually available. | — |
 | 11 | Show evidence | Tool calls and cited reports shown in the UI | Streamlit UI | Works | Cited reports appear as cards (ACN, month, aircraft, synopsis); tool calls and raw results are one click away. | — |
 | 12 | Follow-up questions | "What about February?" after a route question | Agent history | Works | Tested with Gemini: the follow-up kept the same route and switched the month. | — |
