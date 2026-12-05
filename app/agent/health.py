@@ -11,8 +11,8 @@ from dataclasses import dataclass
 
 import requests
 
-from app.settings import load_dotenv, setting
-from etl.embeddings import DEFAULT_BASE_URL, DEFAULT_MODEL
+from app.settings import embedding_url, load_dotenv, setting
+from etl.embeddings import DEFAULT_MODEL
 
 TIMEOUT = 5  # seconds; a cold-starting container may need longer, the UI then says so
 SLOW = (
@@ -22,6 +22,10 @@ SLOW = (
 DOWN = (
     "The embedding service (Ollama) at {url} is not running. Start the Ollama app, then "
     "reload this page. Safety report search is unavailable until then."
+)
+UNREACHABLE = (
+    "The embedding service at {url} cannot be reached. Check EMBEDDING_BASE_URL and your "
+    "network, then reload this page. Safety report search is unavailable until then."
 )
 NO_MODEL = "Ollama is running but has no '{model}' model. Run: ollama pull {model}"
 
@@ -35,7 +39,7 @@ class Check:
 def check_ollama(base_url: str | None = None, model: str | None = None, session=None) -> Check:
     """Is the embedding service reachable, and does it have the embedding model?"""
     load_dotenv()
-    base_url = (base_url or setting("OLLAMA_BASE_URL", DEFAULT_BASE_URL)).rstrip("/")
+    base_url = (base_url or embedding_url()).rstrip("/")
     model = model or setting("EMBEDDING_MODEL", DEFAULT_MODEL)
     http = session or requests
     try:
@@ -44,7 +48,8 @@ def check_ollama(base_url: str | None = None, model: str | None = None, session=
     except requests.Timeout:
         return Check(False, SLOW.format(url=base_url))
     except requests.RequestException:
-        return Check(False, DOWN.format(url=base_url))
+        local = "localhost" in base_url or "127.0.0.1" in base_url
+        return Check(False, (DOWN if local else UNREACHABLE).format(url=base_url))
     names = {m.get("name", "").split(":")[0] for m in response.json().get("models", [])}
     if model.split(":")[0] not in names:
         return Check(False, NO_MODEL.format(model=model))

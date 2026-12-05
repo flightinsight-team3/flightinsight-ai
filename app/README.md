@@ -8,7 +8,7 @@ Status, data coverage and the LLM comparison: [docs/ai-vector-search-progress.md
 
 ```bash
 pip install -r requirements-dev.txt -r functions/requirements.txt -r requirements-app.txt
-ollama pull nomic-embed-text      # embeddings (always needed)
+ollama pull nomic-embed-text      # embeddings, unless EMBEDDING_BASE_URL is set (below)
 ollama pull qwen2.5:7b            # only for the local chat model
 az login                          # Cosmos access (or set COSMOS_NOSQL_KEY)
 streamlit run app/ui/streamlit_app.py
@@ -17,6 +17,12 @@ streamlit run app/ui/streamlit_app.py
 `.env` needs `COSMOS_NOSQL_ENDPOINT`, and for Gemini `GOOGLE_API_KEY` and `GEMINI_MODEL`
 (see `.env.example`). The sidebar switches between Gemini and the local Ollama model; each answer
 shows the tool calls, their arguments and results, and the time taken.
+
+**Embeddings in Azure:** set `EMBEDDING_BASE_URL=https://<fqdn>` in `.env` to embed questions with
+the Ollama container in Azure (`ca-fi-ollama`, same `nomic-embed-text` model, identical vectors),
+so local Ollama is needed only for the local chat model. Get the address with
+`az containerapp show -g rg-flightinsight-core -n ca-fi-ollama --query properties.configuration.ingress.fqdn -o tsv`. The container scales to zero: the first question after it has been idle waits
+about a minute while it starts.
 
 From Python:
 
@@ -83,4 +89,5 @@ search_safety_reports(
 Filters (all optional): `month_key`, `start_month`, `end_month`, `airport_code`, `aircraft_family`
 (`B737`, `A320`, `CRJ`, `ERJ`, `DHC8`, `MD80`). Unknown filter names raise `ValueError`.
 Each result has the report fields plus `similarity` (cosine; higher is more similar).
-The question is embedded with the same Ollama model as the reports, so Ollama must be running.
+The question is embedded with the same Ollama model as the reports, at `EMBEDDING_BASE_URL` (the
+Azure container) or local Ollama.

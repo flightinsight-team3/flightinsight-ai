@@ -2,7 +2,8 @@
 
     streamlit run app/ui/streamlit_app.py
 
-Needs Ollama running (embeddings, and the chat model when "ollama" is chosen), `az login` or
+Needs Ollama for embeddings (local, or the Azure container via EMBEDDING_BASE_URL; the chat
+model only when "ollama" is chosen), `az login` or
 COSMOS_NOSQL_KEY for Cosmos, and GOOGLE_API_KEY in .env for Gemini.
 """
 
