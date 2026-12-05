@@ -112,7 +112,9 @@ NETWORK_TOOL = """\
 - query_route_network: kind="nonstop" (where can I fly nonstop from an airport or city),
   kind="hubs" (the biggest hubs) or kind="connections" (direct and one-stop options between
   two airports or cities, best chance of both legs on time first). These are historical
-  network paths from flight data, not bookable flights or schedules."""
+  network paths from flight data, not bookable flights or schedules. For a one-stop path,
+  quote each leg's on-time rate from its summary, leg by leg; never move a rate to the other
+  leg. Rare legs (fewer than min_leg_flights flights) are already left out of the ranking."""
 NO_NETWORK_TOOL = """\
 - There is no route network tool yet. For nonstop destinations, hubs or connections, say this
   feature is not available yet; do not guess routes."""

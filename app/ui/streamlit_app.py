@@ -101,7 +101,10 @@ for turn in turns:
     show_turn(turn)
 
 if question := st.chat_input("Ask about a route, a delay, or safety reports"):
-    with st.spinner(f"Thinking with {model}..."):
+    # Show the question at once; the answer bubble spins while the agent works.
+    with st.chat_message("user"):
+        st.markdown(question)
+    with st.chat_message("assistant"), st.spinner(f"Thinking with {model}..."):
         try:
             answer = ask(agent_for(provider, model), question, st.session_state.get("history", []))
         except Exception as e:  # e.g. Gemini overloaded (503), Ollama not running
@@ -117,4 +120,4 @@ if question := st.chat_input("Ask about a route, a delay, or safety reports"):
         "model": answer.model or f"{provider}/{model}",
     }
     turns.append(turn)
-    show_turn(turn)
+    st.rerun()  # redraw from the stored turns, so the question is not shown twice

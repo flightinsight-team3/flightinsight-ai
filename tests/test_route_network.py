@@ -53,6 +53,34 @@ def test_connections_best_chance_of_both_legs_on_time_first():
     assert "not bookable" in result["note"]
 
 
+def test_rare_legs_are_left_out_of_the_ranking():
+    # SEA→LAX→MIA would rank first (both legs always on time), but LAX→MIA flew 3 times in a
+    # 31-day month: fewer than one flight a day, so it is too rare to rank.
+    edges = [*EDGES, edge("SEA", "LAX", 500, 1.0), edge("LAX", "MIA", 3, 1.0)]
+    result = query_route_network("connections", "SEA", "MIA", edges=edges)
+    assert result["min_leg_flights"] == 31
+    assert result["one_stop_left_out"] == 1
+    assert result["one_stop_total"] == 3
+    assert result["one_stop"][0]["path"] == ["SEA", "DEN", "MIA"]
+    assert "fewer than 31 flights" in result["note"]
+
+
+def test_min_leg_flights_is_one_a_day_and_at_least_five():
+    assert rn.min_leg_flights(EDGES) == 31
+    assert rn.min_leg_flights([Edge("A", "B", 9, 0.5, 1.0, 20240105, 20240107)]) == 5
+    assert rn.min_leg_flights([Edge("A", "B", 9, 0.5, 1.0)]) == 5  # no dates
+
+
+def test_each_leg_rate_is_written_out():
+    best = ask("connections", "SEA", "MIA")["one_stop"][0]
+    assert best["summary"] == (
+        "SEA→DEN 90.00% on time (400 flights); "
+        "DEN→MIA 85.00% on time (150 flights); both legs 76.50%"
+    )
+    unknown = ask("connections", "SEA", "MIA")["one_stop"][-1]
+    assert "JFK→MIA unknown on time" in unknown["summary"]
+
+
 def test_connections_from_a_city_with_several_airports():
     result = ask("connections", "New York", "MIA")
     assert result["origin_airports"] == ["EWR", "JFK", "LGA"]
