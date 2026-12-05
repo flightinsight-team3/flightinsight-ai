@@ -42,3 +42,32 @@ def test_airport_list_names_every_airport_once():
 def test_airline_name_falls_back_to_the_code():
     assert airline_name("DL") == "Delta Air Lines"
     assert airline_name("ZZ") == "ZZ"
+
+
+def test_time_zones_match_the_etl_source():
+    """The same airportsdata time zones the ETL used to convert BTS local times to UTC."""
+    from app.names import TIME_ZONES
+    from etl.airports import load_airport_timezones
+
+    zones = load_airport_timezones()
+    assert set(TIME_ZONES) == set(AIRPORTS)
+    assert {code: zones[code] for code in TIME_ZONES} == TIME_ZONES
+
+
+@pytest.mark.parametrize(
+    "utc,airport,expected",
+    [
+        ("2024-01-15T16:45:00", "SLC", "2024-01-15 09:45 MST"),
+        ("2024-07-15T16:45:00", "SLC", "2024-07-15 10:45 MDT"),  # daylight saving
+        ("2024-07-15T16:45:00", "PHX", "2024-07-15 09:45 MST"),  # Arizona has none
+        ("2024-01-16T04:30:00", "LAX", "2024-01-15 20:30 PST"),  # previous local day
+        ("2024-03-10T07:30:00", "ORD", "2024-03-10 01:30 CST"),  # an hour before the switch
+        ("2024-03-10T08:30:00", "ORD", "2024-03-10 03:30 CDT"),
+        (None, "ORD", None),
+        ("2024-01-15T21:00:00", "HNL", "2024-01-15 21:00 UTC"),  # not one of the 30
+    ],
+)
+def test_local_time(utc, airport, expected):
+    from app.names import local_time
+
+    assert local_time(utc, airport) == expected

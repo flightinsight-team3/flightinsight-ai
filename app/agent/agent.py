@@ -76,6 +76,8 @@ The 30 airports, by city: {airports}.
 
 Rules:
 - Use the tools for every number and every report you mention. Never invent statistics.
+- Times and dates are local to the airport: dates are local departure dates and hours are
+  local departure hours. Never convert time zones or mention UTC.
 - Call each tool once per question with your best arguments, then answer. Call it again only
   if it returned an error, no results, or the question asks about something it did not cover.
 - Cite safety reports by their ACN, for example "ACN 2087654".
@@ -119,7 +121,9 @@ NO_NETWORK_TOOL = """\
 FLIGHT_TOOL = """\
 - lookup_flight: one flight by airline, flight number and local departure date, e.g. AA 100 on
   2024-01-15: status, delays, delay causes and the weather at both airports. One result per
-  leg. Times are UTC except scheduled_departure_local. BTS records delay causes only for
+  leg. local_times are already in each airport's local time with the zone (departures at the
+  origin, arrivals at the destination): quote them as given with the zone, for example
+  "9:45 AM MST", and never convert them. BTS records delay causes only for
   arrivals 15+ minutes late. Flights between the 30 busiest airports only. If no leg is found,
   say the flight is not in the loaded data for that date.
 - get_weather_impact: delays, on-time rate and cancellations by weather at the departure

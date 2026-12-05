@@ -1,4 +1,4 @@
-"""Accuracy check: ask the agent 21 questions and compare its numbers with answers computed
+"""Accuracy check: ask the agent 22 questions and compare its numbers with answers computed
 straight from the data with separate, simple arithmetic, not with the agent's tools:
 route statistics and the route network from the Cosmos documents, flight lookup, weather and
 questions about a few days (January 5-10) from Azure SQL tables.
@@ -20,6 +20,7 @@ import sys
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -195,7 +196,8 @@ def graph_checks(docs: list[dict]) -> list[Check]:
 # ── flight lookup and weather ground truth from Azure SQL tables ─────────────────────────
 
 FLIGHT_SQL = """
-SELECT o.iata_code AS origin, d.iata_code AS dest, f.dep_delay_min, f.arr_delay_min
+SELECT o.iata_code AS origin, d.iata_code AS dest, f.dep_delay_min, f.arr_delay_min,
+       f.sched_dep_local
 FROM dbo.fact_flights AS f
 JOIN dbo.dim_airlines AS a ON a.airline_key = f.airline_key
 JOIN dbo.dim_routes AS r ON r.route_key = f.route_key
@@ -250,6 +252,18 @@ def sql_checks(fetch) -> list[Check]:
                             [airport(leg["origin"]), airport(leg["dest"]),
                              f"{leg['arr_delay_min']}"],
                             note="Flight lookup: route and arrival delay"))  # fmt: skip
+        # Local time without any time zone code: BTS's local schedule plus the delay.
+        left = datetime.fromisoformat(str(leg["sched_dep_local"])) + timedelta(
+            minutes=leg["dep_delay_min"]
+        )
+        city = AIRPORTS[leg["origin"]][0]
+        checks.append(
+            Check(
+                f"What time did AA 172 actually leave {city} on January 15, 2024, local time?",
+                [f"{left.hour % 12 or 12}:{left.minute:02d}"],
+                note="Local time, never UTC (BTS schedule plus departure delay)",
+            )
+        )
     if not fetch(FLIGHT_SQL, "AA", "100", 20240115):
         checks.append(Check("Was AA 100 late on January 15, 2024?", [NOT_FOUND],
                             note="Not in the data: must say so"))  # fmt: skip
