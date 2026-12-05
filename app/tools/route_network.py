@@ -2,7 +2,8 @@
 Cosmos DB Gremlin graph `route_network` (see cosmos/graph-model.md).
 
 The graph has one `route` edge per airport pair and year, airport → airport, with flights,
-on_time_rate and avg_arr_delay_min. With only 30 airports that is under 900 edges, so the tool
+on_time_rate, avg_arr_delay_min and the first and last flight date it covers (the "period"
+every answer reports, e.g. January 2024). With only 30 airports that is under 900 edges, so the tool
 reads a year's edges once (cached for a few minutes) and answers in Python. Connections are
 historical network paths, not bookable itineraries.
 
@@ -21,6 +22,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 
 from app.names import AIRPORTS, resolve_airports
 
@@ -37,6 +39,8 @@ class Edge:
     flights: int
     on_time_rate: float | None
     avg_arr_delay_min: float | None
+    first_date: int | None = None  # yyyymmdd date keys of the first and last flight counted
+    last_date: int | None = None
 
 
 # ── connection ──────────────────────────────────────────────────────────────────────────
@@ -97,6 +101,8 @@ def fetch_edges(client, year: int) -> list[Edge]:
                 flights=int(props.get("flights") or 0),
                 on_time_rate=_number(props.get("on_time_rate")),
                 avg_arr_delay_min=_number(props.get("avg_arr_delay_min")),
+                first_date=_date_key(props.get("first_date_key")),
+                last_date=_date_key(props.get("last_date_key")),
             )
         )
     return edges
@@ -125,7 +131,7 @@ def load_edges(
 
 
 def network_status(loader: Callable[[], list[Edge]] | None = None) -> str:
-    """For the prompt and the UI: "ready (N routes, 2024)", or why the tool is off."""
+    """For the prompt and the UI: "ready (N routes, January 2024)", or why the tool is off."""
     if loader is None:
         if gremlin_settings() is None:
             return "not configured"
@@ -136,7 +142,7 @@ def network_status(loader: Callable[[], list[Edge]] | None = None) -> str:
         return f"unavailable ({type(exc).__name__})"
     if not edges:
         return "not loaded yet (the graph has no route edges)"
-    return f"ready ({len(edges)} routes, {DEFAULT_YEAR})"
+    return f"ready ({len(edges)} routes, {period(edges)})"
 
 
 # ── questions ───────────────────────────────────────────────────────────────────────────
@@ -160,19 +166,19 @@ def query_route_network(
     if edges is None:
         edges = load_edges()
     if kind == "hubs":
-        return {"kind": kind, "year": DEFAULT_YEAR, "hubs": hubs(edges)[:top_n]}
+        return {"kind": kind, "period": period(edges), "hubs": hubs(edges)[:top_n]}
     if not origin:
         raise ValueError(f"kind={kind!r} needs an origin airport or city")
     origins = resolve_airports(origin)
     if kind == "nonstop":
         found = nonstop(origins, edges)
-        return {"kind": kind, "year": DEFAULT_YEAR, "origin_airports": origins,
+        return {"kind": kind, "period": period(edges), "origin_airports": origins,
                 "destinations_total": len(found), "destinations": found[:top_n]}  # fmt: skip
     if not dest:
         raise ValueError("kind='connections' needs a dest airport or city")
     dests = resolve_airports(dest)
     direct, one_stop = connections(origins, dests, edges)
-    return {"kind": kind, "year": DEFAULT_YEAR, "origin_airports": origins,
+    return {"kind": kind, "period": period(edges), "origin_airports": origins,
             "dest_airports": dests, "direct": direct, "one_stop_total": len(one_stop),
             "one_stop": one_stop[:top_n],
             "note": "historical network paths, not bookable itineraries"}  # fmt: skip
@@ -230,6 +236,30 @@ def connections(origins: list[str], dests: list[str], edges: list[Edge]) -> tupl
         )
     )
     return sorted(direct, key=lambda r: -r["flights"]), paths
+
+
+def period(edges: list[Edge]) -> str:
+    """The dates the edges cover: "January 2024", "January–February 2024", or the graph year
+    when the edges have no dates."""
+    firsts = [e.first_date for e in edges if e.first_date]
+    lasts = [e.last_date for e in edges if e.last_date]
+    if not firsts or not lasts:
+        return str(DEFAULT_YEAR)
+    start, end = _as_date(min(firsts)), _as_date(max(lasts))
+    if (start.year, start.month) == (end.year, end.month):
+        return start.strftime("%B %Y")
+    if start.year == end.year:
+        return f"{start:%B}–{end:%B %Y}"
+    return f"{start:%B %Y}–{end:%B %Y}"
+
+
+def _as_date(key: int) -> date:
+    return date(key // 10000, key // 100 % 100, key % 100)
+
+
+def _date_key(value) -> int | None:
+    number = _number(value)
+    return int(number) if number else None
 
 
 def _leg(e: Edge) -> dict:
