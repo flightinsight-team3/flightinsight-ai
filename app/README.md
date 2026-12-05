@@ -35,7 +35,7 @@ answer.text, answer.tool_calls, answer.seconds
 | `search_safety_reports(query, filters, top_k)` | `tools/safety_search.py` | Cosmos `asrs_reports` vector search | Done |
 | `get_route_delay_stats(origin, dest, start_month, end_month)` | `tools/route_stats.py` | Cosmos `route_summaries` | Done. The team's NoSQL route query (replaces `cosmos/route_queries.py`); the agent's version (`get_city_route_stats`) also takes city names and combines a city's airports |
 | `get_delay_breakdown(by, start_month, end_month, metric, order, top_n)` | `tools/delay_breakdown.py` | Cosmos `route_summaries` | Done. Ranks airlines or airports, flight-weighted |
-| `query_route_network(kind, origin, dest, top_n)` | `tools/route_network.py` | Cosmos Gremlin `route_network` | Done: nonstop destinations, hubs, one-stop connections. Included in the agent only when the graph is reachable and has data (needs `COSMOS_GREMLIN_ENDPOINT` and `COSMOS_GREMLIN_KEY`) |
+| `query_route_network(kind, origin, dest, top_n)` | `tools/route_network.py` | Cosmos Gremlin `route_network` | Done: nonstop destinations, hubs, one-stop connections. Included in the agent only when the graph is reachable and has data (needs `COSMOS_GREMLIN_ENDPOINT` and `COSMOS_GREMLIN_KEY`; the read-only key is enough). Answers name the period the graph covers |
 | `lookup_flight(airline, flight_number, flight_date)` | `tools/flight_lookup.py` | Azure SQL `dbo.fn_flight_status` | Done, tested with a fake database. Included in the agent only when `SQL_SERVER` is set (see below) |
 | `get_weather_impact(start_month, end_month)` | `tools/weather_impact.py` | Azure SQL `dbo.vw_weather_impact` | Done, tested with a fake database. Same switch as `lookup_flight` |
 

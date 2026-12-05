@@ -7,7 +7,7 @@ from app.tools.route_network import Edge, network_status, query_route_network
 
 
 def edge(o, d, flights, on_time, delay=5.0):
-    return Edge(o, d, flights, on_time, delay)
+    return Edge(o, d, flights, on_time, delay, 20240101, 20240131)
 
 
 EDGES = [
@@ -31,6 +31,7 @@ def test_nonstop_destinations_busiest_first():
     assert result["origin_airports"] == ["SEA"]
     assert [d["dest"] for d in result["destinations"]] == ["DEN", "ORD", "JFK"]
     assert result["destinations"][0]["dest_name"] == "Denver, Denver"
+    assert result["period"] == "January 2024"
 
 
 def test_hubs_rank_by_destinations_then_departures():
@@ -97,7 +98,8 @@ def test_fetch_edges_reads_graphson_and_tolerates_missing_properties():
             self.calls.append((query, bindings))
             return FakeResult([
                 {"outV": "sea", "inV": "ord", "properties": {"flights": 300, "on_time_rate": 0.8}},
-                {"outV": "ORD", "inV": "MIA", "properties": {"flights": 250}},
+                {"outV": "ORD", "inV": "MIA", "properties": {"flights": 250,
+                 "first_date_key": 20240101.0, "last_date_key": 20240131.0}},
             ])  # fmt: skip
 
     client = FakeClient()
@@ -105,10 +107,11 @@ def test_fetch_edges_reads_graphson_and_tolerates_missing_properties():
     assert client.calls[0][1] == {"edge_year": 2024}
     assert edges[0] == Edge("SEA", "ORD", 300, 0.8, None)
     assert edges[1].on_time_rate is None
+    assert (edges[1].first_date, edges[1].last_date) == (20240101, 20240131)
 
 
 def test_network_status():
-    assert network_status(lambda: EDGES) == "ready (8 routes, 2024)"
+    assert network_status(lambda: EDGES) == "ready (8 routes, January 2024)"
     assert network_status(lambda: []).startswith("not loaded yet")
 
     def broken():
@@ -129,3 +132,11 @@ def test_settings_accept_both_names(monkeypatch):
     monkeypatch.setenv("COSMOS_GREMLIN_ENDPOINT", "wss://other:443/")
     assert rn.gremlin_settings()["endpoint"] == "wss://other:443/"
     assert rn.gremlin_settings()["graph"] == "route_network"
+
+
+def test_period_spans_months_and_falls_back_to_the_year():
+    feb = Edge("SEA", "ORD", 1, 0.8, None, 20240201, 20240229)
+    assert rn.period([EDGES[0], feb]) == "January–February 2024"
+    dec = Edge("SEA", "ORD", 1, 0.8, None, 20231201, 20231231)
+    assert rn.period([dec, EDGES[0]]) == "December 2023–January 2024"
+    assert rn.period([Edge("SEA", "ORD", 1, 0.8, None)]) == "2024"
