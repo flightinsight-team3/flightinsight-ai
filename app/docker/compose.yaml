@@ -17,6 +17,7 @@ services:
     env_file: ../../.env
     environment:
       OLLAMA_BASE_URL: http://ollama:11434
+      EMBEDDING_BASE_URL: http://ollama:11434  # .env may point this at Azure; use the local one
     ports:
       - "127.0.0.1:8502:8501"
     depends_on:
