@@ -29,6 +29,12 @@ from app.tools.weather_impact import get_weather_impact
 
 NARRATIVE_CHARS = 700  # per report sent to the LLM; full narratives can be ~12,000 chars
 RECURSION_LIMIT = 12  # LangGraph steps per question (each tool round trip is 2)
+# When every model is busy (429 rate limit, 503 high demand), wait and ask again: per-minute
+# limits clear within a minute (Gemini says "retry in ~56 s"). Seconds before each retry.
+# A used-up daily quota is not retried: it resets only at midnight Pacific time.
+RETRY_WAITS = (10, 30)
+DAILY_LIMIT = "PerDay"
+BUSY_MARKERS = ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "high demand", "overloaded")
 # A dict result with none of these filled means "nothing found".
 DATA_KEYS = ("routes", "ranking", "hubs", "destinations", "direct", "one_stop", "legs",
              "conditions", "schedule")  # fmt: skip
@@ -474,14 +480,37 @@ def build_agent(
     return create_agent(llm, tools, system_prompt=system_prompt, middleware=middleware)
 
 
-def ask(agent, question: str, history: Sequence[BaseMessage] = ()) -> Answer:
-    """Ask one question, with earlier messages of the conversation as context."""
+def is_busy(error: Exception) -> bool:
+    """A rate limit or overload (not a wrong key or bad request); see is_daily_limit."""
+    text = f"{type(error).__name__} {error}"
+    return "RateLimit" in text or any(marker in text for marker in BUSY_MARKERS)
+
+
+def is_daily_limit(error: Exception) -> bool:
+    """The free tier's requests per day are used up: waiting seconds will not help."""
+    return is_busy(error) and DAILY_LIMIT in str(error)
+
+
+def ask(
+    agent,
+    question: str,
+    history: Sequence[BaseMessage] = (),
+    *,
+    waits: Sequence[float] = RETRY_WAITS,
+    sleep: Callable[[float], None] = time.sleep,
+    on_retry: Callable[[int, float], None] | None = None,
+) -> Answer:
+    """Ask one question, with earlier messages of the conversation as context.
+
+    If every model is busy (see is_busy), waits waits[0] seconds and asks again, then
+    waits[1], ...; on_retry(attempt, seconds) is called before each wait (the UI shows it).
+    Other errors, and the last busy error, are raised."""
     from langgraph.errors import GraphRecursionError
 
     start = time.perf_counter()
     messages = [*history, HumanMessage(question)]
     try:
-        result = agent.invoke({"messages": messages}, {"recursion_limit": RECURSION_LIMIT})
+        result = _invoke(agent, messages, waits, sleep, on_retry)
     except GraphRecursionError:
         text = "Stopped: the model kept calling tools without answering. Try rephrasing."
         return Answer(text, seconds=time.perf_counter() - start, messages=messages)
@@ -502,6 +531,19 @@ def ask(agent, question: str, history: Sequence[BaseMessage] = ()) -> Answer:
         model=final.response_metadata.get("model_name", "") if final else "",
         messages=list(result["messages"]),
     )
+
+
+def _invoke(agent, messages, waits, sleep, on_retry) -> dict:
+    for attempt, wait in enumerate([*waits, None], start=1):
+        try:
+            return agent.invoke({"messages": messages}, {"recursion_limit": RECURSION_LIMIT})
+        except Exception as e:
+            if wait is None or not is_busy(e) or is_daily_limit(e):
+                raise
+            if on_retry:
+                on_retry(attempt, wait)
+            sleep(wait)
+    raise AssertionError("unreachable")
 
 
 def cited_reports(answer: Answer) -> list[dict]:
