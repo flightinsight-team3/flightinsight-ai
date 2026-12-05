@@ -47,13 +47,20 @@ class Check:
 # ── ground truth from Cosmos ─────────────────────────────────────────────────────────────
 
 
+def completed_flights(stats: dict) -> int:
+    """Documents synced from vw_route_summary have no completed_flights: derive it."""
+    if stats.get("completed_flights") is not None:
+        return stats["completed_flights"]
+    return stats["flights"] - (stats.get("cancelled") or 0) - (stats.get("diverted") or 0)
+
+
 def weighted(items: list[dict]) -> dict:
     """Flights, on-time %, average arrival delay and cancel % of several stats blocks."""
     flights = sum(i["flights"] for i in items)
-    completed = sum(i["completed_flights"] for i in items)
-    on_time = sum(i["on_time_rate"] * i["completed_flights"] for i in items
+    completed = sum(completed_flights(i) for i in items)
+    on_time = sum(i["on_time_rate"] * completed_flights(i) for i in items
                   if i["on_time_rate"] is not None)  # fmt: skip
-    delay = sum(i["avg_arr_delay_min"] * i["completed_flights"] for i in items
+    delay = sum(i["avg_arr_delay_min"] * completed_flights(i) for i in items
                 if i["avg_arr_delay_min"] is not None)  # fmt: skip
     return {
         "flights": flights,

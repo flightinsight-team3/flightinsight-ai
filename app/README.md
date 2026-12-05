@@ -56,9 +56,17 @@ brew tap microsoft/mssql-release https://github.com/Microsoft/homebrew-mssql-rel
 brew install unixodbc msodbcsql18
 ```
 
-Then set `SQL_SERVER` (and `SQL_DATABASE` if not `flightinsight`) in `.env`. Your account needs a
-`db_datareader` user in the database, and your IP needs a rule in the SQL server firewall. The
-database pauses when idle: the first lookup after a pause takes about a minute.
+Then set `SQL_SERVER` and `SQL_DATABASE` in `.env`. The flight data is in `flightinsight-dev` for
+now (the prod database `flightinsight` has no flights yet), so use `SQL_DATABASE=flightinsight-dev`.
+
+- **Database access:** your account needs a `db_datareader` user in the database, or must be the
+  server's Microsoft Entra admin. The Entra admin (Jing Chen) was set by hand with the Azure CLI
+  and is not in the Bicep templates yet, so a redeploy of the SQL server could remove it.
+- **Firewall:** your IP needs a rule on the SQL server: Azure portal → SQL server → Networking →
+  Add your client IPv4 address → Save. Your IP changes when you change networks (home, campus),
+  so add a new rule then. A "Client with IP address ... is not allowed" error means this.
+- **Paused database:** the database pauses when idle; the first lookup after a pause takes about
+  a minute.
 
 ## search_safety_reports
 
