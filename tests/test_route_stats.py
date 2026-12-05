@@ -120,7 +120,7 @@ def test_missing_details_are_named_and_null_hours_are_not_missing():
 
     assert first["not_loaded"] == ["delay_causes_min", "best_departure_hours"]
     assert "not_loaded" not in second
-    assert second["delay_causes_share"] == "no delay minutes this month"
+    assert second["delay_causes_share"] == "no delay minutes in this period"
 
 
 def test_city_total_adds_delay_minutes_before_taking_shares():

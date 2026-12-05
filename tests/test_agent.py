@@ -76,7 +76,7 @@ def test_search_tool_passes_filters_and_shortens_narratives():
 
 def test_tool_errors_are_returned_as_text():
     tools, _ = tools_with(route_stats=ValueError)
-    out = tools["get_route_delay_stats"].invoke({"origin": "x", "dest": "ORD", "start_month": 1})
+    out = tools["get_route_delay_stats"].invoke({"origin": "x", "dest": "ORD", "start": "1"})
     assert out.startswith("Error: origin must be")
 
 
@@ -85,15 +85,15 @@ def test_empty_result_says_no_results():
     assert tools["search_safety_reports"].invoke({"query": "q"}) == "No results."
     empty_route = {"origin_airports": ["ATL"], "dest_airports": ["ORD"], "routes": []}
     tools, _ = tools_with(route_stats=empty_route)
-    out = tools["get_route_delay_stats"].invoke({"origin": "ATL", "dest": "ORD", "start_month": 1})
+    out = tools["get_route_delay_stats"].invoke({"origin": "ATL", "dest": "ORD", "start": "1"})
     assert out == "No results for these airports, flights or dates."
 
 
 def test_delay_tool_passes_defaults():
     ranking = {"by": "airline", "ranking": [{"code": "F9", "avg_arr_delay_min": 30.0}]}
     tools, calls = tools_with(breakdown=ranking)
-    out = json.loads(tools["get_delay_breakdown"].invoke({"by": "airline", "start_month": 202401}))
-    assert calls == [("breakdown", "airline", 202401, None, "avg_arr_delay_min", "worst", 10)]
+    out = json.loads(tools["get_delay_breakdown"].invoke({"by": "airline", "start": "202401"}))
+    assert calls == [("breakdown", "airline", "202401", None, "avg_arr_delay_min", "worst", 10)]
     assert out["ranking"][0]["code"] == "F9"
 
 
@@ -129,7 +129,7 @@ def test_ask_runs_tool_then_answers():
     stats = {"routes": [{"id": "ATL-ORD-202401", "totals": {"on_time_rate": 0.7724}}]}
     tools, calls = tools_with(route_stats=stats)
     call = {"name": "get_route_delay_stats", "id": "c1",
-            "args": {"origin": "ATL", "dest": "ORD", "start_month": 202401}}  # fmt: skip
+            "args": {"origin": "ATL", "dest": "ORD", "start": "202401"}}  # fmt: skip
     llm = ScriptedModel(
         messages=iter([AIMessage("", tool_calls=[call]), AIMessage("77.2% on time.")])
     )
@@ -138,7 +138,7 @@ def test_ask_runs_tool_then_answers():
     answer = ask(agent, "How on time is ATL to ORD?")
 
     assert answer.text == "77.2% on time."
-    assert calls == [("route", "ATL", "ORD", 202401, None)]
+    assert calls == [("route", "ATL", "ORD", "202401", None)]
     assert [c.name for c in answer.tool_calls] == ["get_route_delay_stats"]
     assert json.loads(answer.tool_calls[0].output) == stats
     assert answer.messages[0].content == "How on time is ATL to ORD?"
@@ -166,13 +166,13 @@ def test_network_tool_only_when_given():
     assert "query_route_network" not in tools
     calls = []
 
-    def fake_network(kind, origin, dest, top_n):
-        calls.append((kind, origin, dest, top_n))
+    def fake_network(kind, origin, dest, top_n, start, end):
+        calls.append((kind, origin, dest, top_n, start, end))
         return {"kind": kind, "hubs": [{"code": "ATL"}]}
 
     with_network = {t.name: t for t in build_tools(route_network=fake_network)}
     out = json.loads(with_network["query_route_network"].invoke({"kind": "hubs"}))
-    assert calls == [("hubs", None, None, 10)] and out["hubs"][0]["code"] == "ATL"
+    assert calls == [("hubs", None, None, 10, None, None)] and out["hubs"][0]["code"] == "ATL"
 
 
 def test_prompt_and_tools_follow_the_network_status(monkeypatch):
@@ -246,5 +246,5 @@ def test_weather_tool_only_when_given():
         return {"conditions": [{"condition": "Snow"}]}
 
     with_weather = {t.name: t for t in build_tools(weather_impact=fake_weather)}
-    out = json.loads(with_weather["get_weather_impact"].invoke({"start_month": 202401}))
-    assert calls == [(202401, None)] and out["conditions"][0]["condition"] == "Snow"
+    out = json.loads(with_weather["get_weather_impact"].invoke({"start": "202401"}))
+    assert calls == [("202401", None)] and out["conditions"][0]["condition"] == "Snow"

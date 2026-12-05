@@ -109,15 +109,23 @@ def retry_while_waking(
 def fetch_rows(query: str, *params, opener=None) -> list[dict]:
     """Run one parameterized query on a new connection; rows as dicts of JSON-friendly values.
     opener: returns a connection (default connect(); tests pass a fake)."""
+    return fetch_many([(query, params)], opener=opener)[0]
+
+
+def fetch_many(queries: list[tuple[str, tuple]], *, opener=None) -> list[list[dict]]:
+    """Several parameterized queries on one connection (one sign-in, one wake-up wait)."""
     connection = (opener or connect)()
     try:
-        cursor = connection.cursor()
-        cursor.execute(query, *params)
-        columns = [column[0] for column in cursor.description]
-        return [
-            {name: plain(value) for name, value in zip(columns, row, strict=True)}
-            for row in cursor.fetchall()
-        ]
+        results = []
+        for query, params in queries:
+            cursor = connection.cursor()
+            cursor.execute(query, *params)
+            columns = [column[0] for column in cursor.description]
+            results.append([
+                {name: plain(value) for name, value in zip(columns, row, strict=True)}
+                for row in cursor.fetchall()
+            ])  # fmt: skip
+        return results
     finally:
         connection.close()
 

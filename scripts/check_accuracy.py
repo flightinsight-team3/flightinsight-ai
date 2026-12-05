@@ -1,7 +1,7 @@
-"""Accuracy check: ask the agent 16 questions and compare its numbers with answers computed
+"""Accuracy check: ask the agent 21 questions and compare its numbers with answers computed
 straight from the data with separate, simple arithmetic, not with the agent's tools:
-route statistics and the route network from the Cosmos documents, flight lookup and weather
-from Azure SQL tables.
+route statistics and the route network from the Cosmos documents, flight lookup, weather and
+questions about a few days (January 5-10) from Azure SQL tables.
 
     python scripts/check_accuracy.py                       # default Gemini model
     python scripts/check_accuracy.py --provider ollama
@@ -220,7 +220,7 @@ SELECT CASE
        SUM(is_completed) AS completed, SUM(is_on_time) AS on_time,
        SUM(CASE WHEN is_completed = 1 THEN arr_delay_min END) AS arr_delay_total
 FROM dbo.vw_flights
-WHERE month_key = ?
+WHERE date_key >= ? AND date_key <= ?
 GROUP BY CASE
            WHEN origin_is_adverse IS NULL THEN 'No observation'
            WHEN origin_present_weather LIKE '%SN%' THEN 'Snow'
@@ -254,7 +254,7 @@ def sql_checks(fetch) -> list[Check]:
         checks.append(Check("Was AA 100 late on January 15, 2024?", [NOT_FOUND],
                             note="Not in the data: must say so"))  # fmt: skip
 
-    weather = {row["condition"]: row for row in fetch(WEATHER_SQL, 202401)}
+    weather = {row["condition"]: row for row in fetch(WEATHER_SQL, 20240101, 20240131)}
     snow, clear = weather["Snow"], weather["Clear"]
 
     def delay(row: dict) -> float:
@@ -264,6 +264,107 @@ def sql_checks(fetch) -> list[Check]:
                         [f"{round(delay(snow) - delay(clear), 1)}"],
                         note=f"Weather: extra delay vs clear (snow {delay(snow)} min, clear "
                              f"{delay(clear)} min)"))  # fmt: skip
+    return checks
+
+
+# ── questions about a few days, from the flight rows in Azure SQL ───────────────────────
+
+# From the fact and dimension tables (not vw_flights, which the tools use). Completed = not
+# cancelled, not diverted, arrival delay known; on time = completed and under 15 minutes late.
+DAYS_SQL = """
+SELECT o.iata_code AS origin, d.iata_code AS dest, a.carrier_code, COUNT(*) AS flights,
+       SUM(CASE WHEN f.is_cancelled = 0 AND f.is_diverted = 0 AND f.arr_delay_min IS NOT NULL
+                THEN 1 ELSE 0 END) AS completed,
+       SUM(CASE WHEN f.is_cancelled = 0 AND f.is_diverted = 0 AND f.arr_delay_min < 15
+                THEN 1 ELSE 0 END) AS on_time,
+       SUM(CASE WHEN f.is_cancelled = 0 AND f.is_diverted = 0 THEN f.arr_delay_min END)
+           AS delay_total
+FROM dbo.fact_flights AS f
+JOIN dbo.dim_airlines AS a ON a.airline_key = f.airline_key
+JOIN dbo.dim_routes AS r ON r.route_key = f.route_key
+JOIN dbo.dim_airports AS o ON o.airport_key = r.origin_airport_key
+JOIN dbo.dim_airports AS d ON d.airport_key = r.dest_airport_key
+WHERE f.date_key >= ? AND f.date_key <= ?
+GROUP BY o.iata_code, d.iata_code, a.carrier_code
+"""
+
+
+def add_rows(rows: list[dict]) -> dict:
+    """flights, completed, on_time and delay_total added up."""
+    keys = ("flights", "completed", "on_time", "delay_total")
+    return {k: sum(r[k] or 0 for r in rows) for k in keys}
+
+
+def day_checks(fetch, docs: list[dict], with_graph: bool) -> list[Check]:
+    """Five questions about a few days. The graph's routes are the airport pairs of the route
+    documents (the graph is built from the same months)."""
+    from app.names import AIRPORTS, airline_name
+
+    def airport(code: str) -> str:
+        city, name = AIRPORTS[code]
+        return f"{code}|{city}|{name}"
+
+    def pairs(rows):
+        grouped = defaultdict(list)
+        for r in rows:
+            grouped[(r["origin"], r["dest"])].append(r)
+        return {pair: add_rows(items) for pair, items in grouped.items()}
+
+    def rate(t):
+        return t["on_time"] / t["completed"]
+
+    graph = {(d["origin"], d["dest"]) for d in docs}
+    jan5 = fetch(DAYS_SQL, 20240105, 20240110)
+    sea_nyc = add_rows([r for r in jan5 if r["origin"] == "SEA" and r["dest"] in NEW_YORK])
+    checks = [Check("How on time were Seattle to New York flights from January 5 to 10, 2024?",
+                    [f"{round(rate(sea_nyc) * 100, 2)}"],
+                    note="Days: combined on-time rate of the New York airports")]  # fmt: skip
+
+    by_airline = defaultdict(list)
+    for r in fetch(DAYS_SQL, 20240115, 20240121):
+        by_airline[r["carrier_code"]].append(r)
+    airlines = {code: add_rows(rows) for code, rows in by_airline.items()}
+    airlines = {c: t for c, t in airlines.items() if t["flights"] >= MIN_FLIGHTS}
+    worst = max(airlines, key=lambda c: airlines[c]["delay_total"] / airlines[c]["completed"])
+    delay = round(airlines[worst]["delay_total"] / airlines[worst]["completed"], 1)
+    checks.append(
+        Check(
+            "Which airline had the longest average arrival delays from January 15 to 21, 2024?",
+            [airline_name(worst).split()[0], f"{delay}"],
+            note="Days: airline and minutes",
+        )
+    )
+
+    weather = {row["condition"]: row for row in fetch(WEATHER_SQL, 20240108, 20240114)}
+    snow, clear = weather["Snow"], weather["Clear"]
+    extra = round(round(snow["arr_delay_total"] / snow["completed"], 1)
+                  - round(clear["arr_delay_total"] / clear["completed"], 1), 1)  # fmt: skip
+    checks.append(Check("How much longer were delays on snowy days from January 8 to 14, 2024?",
+                        [f"{extra}"], note="Days: extra delay vs clear weather"))  # fmt: skip
+    if not with_graph:
+        return checks
+
+    days = {pair: t for pair, t in pairs(jan5).items() if pair in graph and t["flights"]}
+    via = {stop: rate(days[("SEA", stop)]) * rate(days[(stop, "MIA")])
+           for (o, stop) in days if o == "SEA" and stop != "MIA" and (stop, "MIA") in days
+           and days[("SEA", stop)]["completed"] and days[(stop, "MIA")]["completed"]}  # fmt: skip
+    best = max(via, key=via.get)
+    checks.append(Check("How do I connect from Seattle to Miami between January 5 and 10, 2024?",
+                        ["direct|nonstop|non-stop", airport(best)],
+                        note=f"Days: best one-stop airport ({round(via[best] * 100, 2)}% both "
+                             "legs on time)"))  # fmt: skip
+
+    feb = {pair: t for pair, t in pairs(fetch(DAYS_SQL, 20240201, 20240207)).items()
+           if pair in graph and pair[0] == "DEN" and t["flights"]}  # fmt: skip
+    busiest = max(feb, key=lambda p: feb[p]["flights"])[1]
+    dests = ",".join(sorted(d for _, d in feb))
+    checks.append(
+        Check(
+            "Where could I fly nonstop from Denver between February 1 and 7, 2024?",
+            [f"{len(feb)}|all:{dests}", airport(busiest)],
+            note="Days: number of destinations (or all listed) and the busiest",
+        )
+    )
     return checks
 
 
@@ -343,9 +444,10 @@ def extra_checks(docs: list[dict]) -> list[Check]:
     else:
         extra += graph_checks(docs)
     if sql_settings() is None:
-        print("Azure SQL not configured: skipping the flight and weather questions")
+        print("Azure SQL not configured: skipping the flight, weather and date questions")
     else:
         extra += sql_checks(fetch_rows)
+        extra += day_checks(fetch_rows, docs, with_graph=gremlin_settings() is not None)
     return extra
 
 
