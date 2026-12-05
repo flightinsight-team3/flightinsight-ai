@@ -8,14 +8,16 @@ Settings (.env): SQL_SERVER (e.g. myserver.database.windows.net) and SQL_DATABAS
 flightinsight). SQL_CONNECTION_STRING, the Function App's ODBC string, is used instead when it
 is set. Needs the Microsoft ODBC Driver 18 for SQL Server.
 
-The database is serverless and pauses when idle; the first query after a pause waits about a
-minute while it wakes up, hence the long login timeout.
+The database is serverless and pauses after an hour without use. While it wakes up (about a
+minute) Azure refuses connections with error 40613, so connect() retries that error for up to
+WAKE_WAIT seconds; any other error is raised at once.
 """
 
 from __future__ import annotations
 
 import os
 import struct
+import time as systime
 from datetime import date, datetime, time
 from decimal import Decimal
 
@@ -24,6 +26,9 @@ DEFAULT_DATABASE = "flightinsight"
 LOGIN_TIMEOUT = 90  # seconds; covers the wake-up of a paused serverless database
 SQL_COPT_SS_ACCESS_TOKEN = 1256  # pyodbc attribute that passes an Entra ID access token
 TOKEN_SCOPE = "https://database.windows.net/.default"
+WAKE_ERROR = "40613"  # "Database ... is not currently available": paused and waking up
+WAKE_WAIT = 90  # seconds to keep retrying while the database wakes
+RETRY_EVERY = 10  # seconds between tries
 
 
 def sql_settings() -> dict | None:
@@ -61,8 +66,9 @@ def access_token(credential=None) -> bytes:
     return struct.pack(f"<I{len(token)}s", len(token), token)
 
 
-def connect(settings: dict | None = None):
-    """A new connection for read-only queries. Close it when done so the database can pause."""
+def connect(settings: dict | None = None, *, wait: float = WAKE_WAIT, sleep=systime.sleep):
+    """A new connection for read-only queries. Close it when done so the database can pause.
+    Retries while a paused database wakes up (error 40613), for up to `wait` seconds."""
     settings = settings or sql_settings()
     if settings is None:
         raise RuntimeError("Azure SQL is not configured (set SQL_SERVER in .env).")
@@ -72,13 +78,32 @@ def connect(settings: dict | None = None):
         raise RuntimeError(
             f"pyodbc cannot load ({e}). Install unixodbc and msodbcsql18 (see app/README.md)."
         ) from e
-    if "connection_string" in settings:
-        return pyodbc.connect(settings["connection_string"], timeout=LOGIN_TIMEOUT)
-    return pyodbc.connect(
-        connection_string(settings),
-        attrs_before={SQL_COPT_SS_ACCESS_TOKEN: access_token()},
-        timeout=LOGIN_TIMEOUT,
-    )
+
+    def open_once():
+        if "connection_string" in settings:
+            return pyodbc.connect(settings["connection_string"], timeout=LOGIN_TIMEOUT)
+        return pyodbc.connect(
+            connection_string(settings),
+            attrs_before={SQL_COPT_SS_ACCESS_TOKEN: access_token()},
+            timeout=LOGIN_TIMEOUT,
+        )
+
+    return retry_while_waking(open_once, pyodbc.Error, wait=wait, sleep=sleep)
+
+
+def retry_while_waking(
+    open_once, error_type, *, wait: float, sleep=systime.sleep, clock=systime.monotonic
+):
+    """Call open_once(); on a 40613 "waking up" error try again every RETRY_EVERY seconds until
+    `wait` seconds have passed (attempts included). Other errors are raised at once."""
+    deadline = clock() + wait
+    while True:
+        try:
+            return open_once()
+        except error_type as e:
+            if WAKE_ERROR not in str(e) or clock() >= deadline:
+                raise
+        sleep(RETRY_EVERY)
 
 
 def fetch_rows(query: str, *params, opener=None) -> list[dict]:
