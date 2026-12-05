@@ -54,7 +54,7 @@ All 19 modules are done. 249 unit tests pass and `ruff check` passes.
 | LLM selection | `app/agent/llm.py` | Switches between Gemini and a local Ollama model; default `gemini-3.5-flash-lite`, falling back to `gemini-3.1-flash-lite` when it is overloaded (20 s timeout); Gemini thinking set to "low" (`GEMINI_THINKING`) | Unit tests + real run |
 | ASRS cloud steps | `functions/etl/asrs.py`, `/api/asrs/ingest`, `/api/asrs/embed` | Download one month into `raw/asrs/<yyyymm>/` in the Data Lake; embed that month's new reports into Cosmos, one batch per call, ADF repeats until `done` | Unit tests; real download of January 2024 (412 reports) and a real embed run against Cosmos |
 | Route network | `app/tools/route_network.py` | `query_route_network`: nonstop destinations, hubs and one-stop connections (best chance of both legs on time first) from the Gremlin graph; the agent includes it only when the graph is reachable and has route edges. Every answer names the period the edges cover (January 2024) | Unit tests; Gemini on the real graph, numbers match the Cosmos documents. With no graph the agent says the feature is not available instead of guessing |
-| Health check | `app/agent/health.py` | The UI warns when Ollama is not running, is starting up, or lacks the embedding model | Unit tests + real run |
+| Health check | `app/agent/health.py` | The UI warns when the embedding service (local Ollama or the Azure container) is not running, is starting up, or lacks the embedding model | Unit tests + real run |
 | Agent | `app/agent/agent.py` | LangGraph agent with up to six tools (the route network, flight and weather tools are added only when their data is reachable); cites report ACNs, uses only tool data, answers in the user's language, handles follow-up questions | Unit tests + real questions in English and Chinese, follow-ups with Gemini |
 | Streamlit UI | `app/ui/streamlit_app.py` | Chat UI; cited safety reports appear as cards (ACN, month, aircraft, synopsis); each answer also shows its tool calls, arguments, results and time | Run locally |
 | LLM comparison | `scripts/compare_llms.py` | Asks each model the same questions and writes a comparison table | One full run |
@@ -139,7 +139,8 @@ Three items remain on this module; two wait on other modules.
 - [x] Route network tool (`query_route_network`), switched on automatically when the graph has data
 - [x] Test the route network tool on the real graph. It connects with the Gremlin read-only key (`COSMOS_GREMLIN_KEY`), because Gremlin on Cosmos DB has no Entra ID sign-in
 - [x] Make answers faster: about 39 s to about 3 s per question (3 test questions, same answers), mostly by lowering Gemini's thinking level
-- [ ] Deploy the ASRS steps, Ollama and Streamlit to Azure (see "Moving to the cloud")
+- [x] Embed questions with the Ollama container in Azure (`EMBEDDING_BASE_URL`): same vectors as local Ollama (cosine 1.0), about 3 s per search once it is warm
+- [ ] Deploy Streamlit to Azure (see "Moving to the cloud")
 - [x] Choose the default LLM: `gemini-3.5-flash-lite`
 - [x] Flight lookup (`lookup_flight`) and weather impact (`get_weather_impact`) tools, switched on when `SQL_SERVER` is set
 - [x] Read delay causes and best departure hours in the route tools (checked on real data)
@@ -153,6 +154,7 @@ Three items remain on this module; two wait on other modules.
 | --- | --- | --- |
 | Confirm whether February 2024 should be in the graph: every route edge covers January 2024 only | Route-network answers (4a–4c) are for January only; the agent says so | Jing Yang Wang |
 | Add the SQL server's Microsoft Entra admin to the Bicep templates. It was set by hand on 2026-12-04 (Jing Chen, agreed with Jinkun Zhao) | A redeploy could remove it, and flight lookup and weather questions (3, 2b) would stop working | Jinkun Zhao |
+| Restrict the Ollama container's ingress (it is public, with no sign-in or IP rules), and keep one replica running on demo day | Anyone with the address could delete or replace the model and break report search; a cold start adds about a minute to the first question | Jinkun Zhao |
 | Install `requirements-app.txt` in CI | Agent tests are skipped in CI (they need LangChain) | Jinkun Zhao |
 
 **Open questions for the team**
@@ -171,9 +173,9 @@ resources is written; deploying it waits on infrastructure.
 
 | Part | Runs in | Ready in the repo | Needs in Azure (Jinkun Zhao) |
 | --- | --- | --- | --- |
-| ASRS download | Azure Functions `/api/asrs/ingest` | Yes | The same Data Lake write access the BTS step uses; an ADF step per month |
-| ASRS embedding | Azure Functions `/api/asrs/embed` | Yes | Ollama reachable from the Function App (`OLLAMA_BASE_URL` app setting); an ADF Until loop that repeats the call until `done` |
-| Ollama + nomic-embed-text | Azure Container Apps (internal only) | `app/docker/ollama.Dockerfile` (model built into the image) | Register `Microsoft.App`, a container registry, a Container App |
+| ASRS download | Azure Functions `/api/asrs/ingest` | Yes; in ADF `PL_ASRS_Month`, which runs inside `PL_Master_Monthly` next to BTS and NOAA (Jinkun Zhao) | Publish the ADF pipelines (the factory has none yet) and run `PL_ASRS_Month` once |
+| ASRS embedding | Azure Functions `/api/asrs/embed` | Yes; `PL_ASRS_Month` repeats the call in an Until loop until `done` | Same as above. Reports already in Cosmos are skipped, so a test run on a loaded month adds nothing |
+| Ollama + nomic-embed-text | Azure Container Apps (`ca-fi-ollama`) | **Running**; `app/docker/ollama.Dockerfile` (model built into the image). The Function App and the laptop app (`EMBEDDING_BASE_URL`) use it | Done (Jinkun Zhao). Open: ingress is public without IP rules; it scales to zero (about 1 min cold start) |
 | Streamlit + agent | Azure Container Apps (public URL) | `app/docker/app.Dockerfile`; `app/docker/compose.yaml` runs both on a laptop | A Container App with a managed identity, Cosmos data role, a SQL database user, Key Vault access for `GOOGLE_API_KEY`, sign-in limited to university accounts |
 
 The images are written but not yet built and tested locally. The app image does not install
@@ -197,7 +199,7 @@ Other commands:
 - Download ASRS reports: `python scripts/download_asrs.py --start 2024-01 --end 2024-03 --out data/asrs_2024Q1.csv`
 - Run the tests: `pytest -q`
 - Compare the models again: `python scripts/compare_llms.py`
-- Load a new ASRS export: `python scripts/embed_asrs.py <export.csv> --skip-existing`
+- Load a new ASRS export from a laptop: `python scripts/embed_asrs.py <export.csv> --skip-existing` (in Azure, `PL_ASRS_Month` does the same once the ADF pipelines are published)
 
 ## AI assistant: capability status
 

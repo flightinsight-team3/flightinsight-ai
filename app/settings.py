@@ -22,6 +22,19 @@ def load_dotenv(path: Path = REPO_ROOT / ".env") -> None:
             os.environ.setdefault(key, value)
 
 
+LOCAL_OLLAMA = "http://localhost:11434"
+
+
+def embedding_url() -> str:
+    """Where questions are embedded: EMBEDDING_BASE_URL (e.g. the Ollama container in Azure),
+    else OLLAMA_BASE_URL, else Ollama on this laptop. Kept apart from OLLAMA_BASE_URL so the
+    cloud can embed while the optional local chat model (qwen2.5) still runs on the laptop.
+    Must serve the same model that embedded the reports (nomic-embed-text)."""
+    load_dotenv()
+    url = os.getenv("EMBEDDING_BASE_URL") or os.getenv("OLLAMA_BASE_URL") or LOCAL_OLLAMA
+    return url.rstrip("/")
+
+
 def setting(name: str, default: str | None = None) -> str:
     """Read a setting; raise if it is missing and has no default."""
     value = os.getenv(name) or default

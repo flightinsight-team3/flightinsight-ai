@@ -43,9 +43,10 @@ def search_safety_reports(
         raise ValueError("query must not be empty")
     filters = normalize_filters(filters or {})
     if embedder is None:
+        from app.settings import embedding_url
         from etl.embeddings import OllamaEmbedder
 
-        embedder = OllamaEmbedder()
+        embedder = OllamaEmbedder(base_url=embedding_url())
     if container is None:
         from app.asrs.store import asrs_container
 
