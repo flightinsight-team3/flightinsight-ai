@@ -6,6 +6,9 @@
 				"name": "Run_BTS",
 				"type": "ExecutePipeline",
 				"dependsOn": [],
+				"policy": {
+					"secureInput": false
+				},
 				"userProperties": [],
 				"typeProperties": {
 					"pipeline": {
@@ -29,6 +32,9 @@
 				"name": "Run_NOAA",
 				"type": "ExecutePipeline",
 				"dependsOn": [],
+				"policy": {
+					"secureInput": false
+				},
 				"userProperties": [],
 				"typeProperties": {
 					"pipeline": {
@@ -52,6 +58,9 @@
 				"name": "Run_ASRS",
 				"type": "ExecutePipeline",
 				"dependsOn": [],
+				"policy": {
+					"secureInput": false
+				},
 				"userProperties": [],
 				"typeProperties": {
 					"pipeline": {
@@ -84,6 +93,9 @@
 						]
 					}
 				],
+				"policy": {
+					"secureInput": false
+				},
 				"userProperties": [],
 				"typeProperties": {
 					"pipeline": {
@@ -124,7 +136,43 @@
 				"userProperties": [],
 				"typeProperties": {
 					"functionName": "cosmos/sync",
-					"body": "{\"database\": \"@{if(equals(pipeline().parameters.database_name, 'flightinsight-dev'), 'dev', 'prod')}\"}",
+					"body": {
+						"value": "{\"database\": \"@{if(equals(pipeline().parameters.database_name, 'flightinsight-dev'), 'dev', 'prod')}\"}",
+						"type": "Expression"
+					},
+					"method": "POST"
+				},
+				"linkedServiceName": {
+					"referenceName": "LS_FunctionApp",
+					"type": "LinkedServiceReference"
+				}
+			},
+			{
+				"name": "Graph_Sync",
+				"description": "Synchronize annual route and airline-airport edges from Azure SQL to Cosmos DB Gremlin after the monthly star schema load. Skip unchanged edges to reduce unnecessary writes.",
+				"type": "AzureFunctionActivity",
+				"dependsOn": [
+					{
+						"activity": "Run_Load_Star",
+						"dependencyConditions": [
+							"Succeeded"
+						]
+					}
+				],
+				"policy": {
+					"timeout": "0.00:10:00",
+					"retry": 0,
+					"retryIntervalInSeconds": 30,
+					"secureOutput": false,
+					"secureInput": false
+				},
+				"userProperties": [],
+				"typeProperties": {
+					"functionName": "graph/load",
+					"body": {
+						"value": "{\n    \"year\": @{int(substring(pipeline().parameters.month_key, 0, 4))},\n    \"database\": \"@{if(equals(pipeline().parameters.database_name, 'flightinsight-dev'), 'dev', if(equals(pipeline().parameters.database_name, 'flightinsight'), 'prod', 'invalid'))}\",\n    \"run_id\": \"@{pipeline().RunId}\"\n}",
+						"type": "Expression"
+					},
 					"method": "POST"
 				},
 				"linkedServiceName": {
