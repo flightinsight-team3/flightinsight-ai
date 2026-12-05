@@ -4,8 +4,9 @@ As of 2026-12-05 · Owner: Jing Chen (AI & Vector Search, integration lead)
 
 The ASRS safety-report pipeline and the chat agent now work end to end:
 1,291 NASA ASRS reports are embedded in Cosmos DB, a LangChain agent answers questions with
-up to six tools, and a Streamlit UI runs locally. In an accuracy check of 10 questions, every
-answer had the right numbers (see [Accuracy check](#accuracy-check)).
+up to six tools, and a Streamlit UI runs locally. In an accuracy check of 16 questions (route
+statistics, the route network graph, flight lookup, weather and safety reports), every answer
+had the right numbers (see [Accuracy check](#accuracy-check)).
 Which questions the assistant can answer today, and who needs to do what for the rest, is in
 [AI assistant: capability status](#ai-assistant-capability-status) at the end.
 
@@ -58,7 +59,7 @@ All 19 modules are done. 249 unit tests pass and `ruff check` passes.
 | Agent | `app/agent/agent.py` | LangGraph agent with up to six tools (the route network, flight and weather tools are added only when their data is reachable); cites report ACNs, uses only tool data, answers in the user's language, handles follow-up questions | Unit tests + real questions in English and Chinese, follow-ups with Gemini |
 | Streamlit UI | `app/ui/streamlit_app.py` | Chat UI; cited safety reports appear as cards (ACN, month, aircraft, synopsis); each answer also shows its tool calls, arguments, results and time | Run locally |
 | LLM comparison | `scripts/compare_llms.py` | Asks each model the same questions and writes a comparison table | One full run |
-| Accuracy check | `scripts/check_accuracy.py` | Asks 10 questions and compares the answers with values computed straight from the Cosmos documents | 10 of 10 passed with `gemini-3.5-flash-lite` |
+| Accuracy check | `scripts/check_accuracy.py` | Asks 16 questions and compares the answers with values computed straight from the Cosmos documents and Azure SQL tables | 16 of 16 passed with `gemini-3.5-flash-lite` |
 
 Cosmos access uses each person's Entra ID login (`az login`) with the Cosmos DB Built-in Data
 Contributor role, so no account key is needed. App dependencies are in `requirements-app.txt`;
@@ -103,11 +104,22 @@ must be embedded with the same model as the reports.
 
 ## Accuracy check
 
-`scripts/check_accuracy.py` asks the agent 10 questions in one run and checks each answer for
-the values the question asks about. The expected values are computed straight from the Cosmos
-documents with separate, simple arithmetic, not with the agent's tools.
+`scripts/check_accuracy.py` asks the agent 16 questions in one run and checks each answer for
+the values the question asks about. The expected values are computed with separate, simple
+arithmetic, not with the agent's tools: route statistics and route network answers from the
+Cosmos route documents (the graph is built from the same data), flight lookup from the Azure
+SQL fact and dimension tables, and weather from `dbo.vw_flights` row by row. Graph or SQL
+questions are left out when that source is not configured.
 
-Result with `gemini-3.5-flash-lite` on 2026-12-02: **10 of 10** answers had every expected
+Result with `gemini-3.5-flash-lite` on 2026-12-05: **16 of 16** answers had every expected
+value, 2.4 to 5.6 s per question. Every expected value also matches the demo answers. The
+first runs with the six new questions scored 13 and 15 of 16, and again no miss was a wrong
+number: the answers rounded (71% for 71.19%, about 61 for 60.6 minutes), listed all 29 Denver
+destinations without saying "29", or left out a value the question did not ask for (the
+departure delay of a flight asked "was it late"). The script now checks only what each
+question asks, and a full list of destinations counts as the number.
+
+Earlier result for the first 10 questions, with `gemini-3.5-flash-lite` on 2026-12-02: **10 of 10** answers had every expected
 value, 1.3 to 11.6 s per question. The first run scored 8 of 10, and neither miss was a wrong
 number: the script did not accept "Dallas/Fort Worth" for "Dallas-Fort Worth", and one answer
 to "how on time" gave the on-time rate but not the average delay, which the question did not
@@ -126,7 +138,13 @@ retries.
 | 7 | Which departure airport was the worst for delays in February 2024? | Airport and minutes |
 | 8 | Which departure airport had the best on-time rate in February 2024? | Airport and rate |
 | 9 | Which arrival airport had the longest average arrival delays in January 2024? | Airport and minutes |
-| 10 | What risks do pilots report when flights are delayed? | Cites at least one ASRS report from the search |
+| 10 | Where can I fly nonstop from Denver? | Graph: number of destinations (or every one listed) and the busiest |
+| 11 | Which airports are the biggest hubs? | Graph: top hub |
+| 12 | How do I connect from Seattle to Miami? | Graph: says there is a nonstop, and the best one-stop airport |
+| 13 | Was AA 172 late on January 15, 2024? Why? | SQL: origin, destination and arrival delay |
+| 14 | Was AA 100 late on January 15, 2024? | SQL: the flight is not in the data, and the answer says so |
+| 15 | How much longer are delays on snowy days in January 2024? | SQL: extra arrival delay compared with clear weather |
+| 16 | What risks do pilots report when flights are delayed? | Cites at least one ASRS report from the search |
 
 ## Remaining work
 
@@ -230,7 +248,7 @@ sample data, waiting on data or access · Partial = works with limits.
 | 6 | Combined question | "Was Seattle to New York on time in January, and is there a better connection?" | several tools in one answer | Works | Tested with Gemini: route stats (79.56%, 6.3 min) and one-stop connections in one answer, ending with a fair comparison with nonstop. | — |
 | 7 | City name → airport code | "Seattle" → `SEA`, "New York" → EWR, JFK, LGA | `app/names.py` + prompt | Works | The 30 airports and their cities are in the prompt; the route tool accepts city names. | — |
 | 8 | Time expressions | "January", "winter", "January to March" → `month_key` range | LLM + prompt | Works | "January to March" became 202401–202403 in tests. | — |
-| 9 | Answers only from data | Every number comes from a tool result | Prompt rules | Works | Accuracy check: 10/10 with `gemini-3.5-flash-lite`. LLM comparison: Gemini 6/6, local qwen2.5:7b 5/6. | — |
+| 9 | Answers only from data | Every number comes from a tool result | Prompt rules | Works | Accuracy check: 16/16 with `gemini-3.5-flash-lite`. LLM comparison: Gemini 6/6, local qwen2.5:7b 5/6. | — |
 | 10 | Explain out-of-scope questions | "On-time rate in July 2024?", "Tomorrow's flights?", "Ticket prices?" | Prompt rules + live coverage | Works | The loaded months are read from Cosmos at start-up, so the answer names what is actually available. | — |
 | 11 | Show evidence | Tool calls and cited reports shown in the UI | Streamlit UI | Works | Cited reports appear as cards (ACN, month, aircraft, synopsis); tool calls and raw results are one click away. | — |
 | 12 | Follow-up questions | "What about February?" after a route question | Agent history | Works | Tested with Gemini: the follow-up kept the same route and switched the month. | — |
