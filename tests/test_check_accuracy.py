@@ -24,3 +24,9 @@ def test_weighted_uses_completed_flights():
          "avg_arr_delay_min": 40.0},
     ])  # fmt: skip
     assert stats == {"flights": 110, "on_time_pct": 77.0, "delay_min": 13.0, "cancel_pct": 9.09}
+
+
+def test_weighted_derives_completed_flights():
+    stats = weighted([{"flights": 100, "cancelled": 5, "diverted": 5, "on_time_rate": 0.8,
+                       "avg_arr_delay_min": 10.0}])  # fmt: skip
+    assert stats == {"flights": 100, "on_time_pct": 80.0, "delay_min": 10.0, "cancel_pct": 5.0}
