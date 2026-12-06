@@ -19,7 +19,7 @@ Data Lake, structured data goes into an Azure SQL star schema, and aggregates fl
 | Cosmos document shapes and graph model | `cosmos/` | Checked by CI |
 | One-off scripts (e.g. ASRS embeddings with Ollama) | `scripts/` | Run manually |
 | Power BI reports | `powerbi/` (`.pbip` format) | Published from Power BI Desktop |
-| Chatbot (LangChain + Streamlit), later | `app/` | Later |
+| Chatbot (LangChain + Streamlit) | `app/` | **Deploy infrastructure** workflow (builds `ca-fi-app`) |
 | Tests | `tests/` | Run by CI on every PR |
 | Design notes and decisions | `docs/` | — |
 
