@@ -58,6 +58,9 @@ param cosmosGraphGraph string = 'route_network'
 param sqlServerFqdn string
 param sqlDatabase string = 'flightinsight-dev'
 
+@description('Client ID of the single-tenant Entra ID app registration that gates sign-in to the Streamlit app (so only Northeastern accounts can reach it). Empty = no sign-in requirement. The app registration and its client secret (stored in Key Vault as ca-fi-app-auth-secret) are created once by hand -- az ad app create --sign-in-audience AzureADMyOrg -- not by this template, the same way the SQL admin password is external to it.')
+param authClientId string = ''
+
 param tags object = {
   project: 'flightinsight'
   team: 'team3'
@@ -173,11 +176,16 @@ resource app 'Microsoft.App/containerApps@2026-07-01' = {
         targetPort: 8501
         transport: 'auto'
       }
-      secrets: [
-        { name: 'acr-password', value: registry.listCredentials().passwords[0].value }
-        { name: 'google-api-key', keyVaultUrl: '${keyVaultUri}secrets/google-api-key', identity: 'system' }
-        { name: 'cosmos-graph-key', keyVaultUrl: '${keyVaultUri}secrets/cosmos-graph-key', identity: 'system' }
-      ]
+      secrets: concat(
+        [
+          { name: 'acr-password', value: registry.listCredentials().passwords[0].value }
+          { name: 'google-api-key', keyVaultUrl: '${keyVaultUri}secrets/google-api-key', identity: 'system' }
+          { name: 'cosmos-graph-key', keyVaultUrl: '${keyVaultUri}secrets/cosmos-graph-key', identity: 'system' }
+        ],
+        !empty(authClientId) ? [
+          { name: 'aad-client-secret', keyVaultUrl: '${keyVaultUri}secrets/ca-fi-app-auth-secret', identity: 'system' }
+        ] : []
+      )
       registries: [
         {
           server: registry.properties.loginServer
@@ -215,6 +223,33 @@ resource app 'Microsoft.App/containerApps@2026-07-01' = {
         minReplicas: 1
         maxReplicas: 1
       }
+    }
+  }
+}
+
+// Gates sign-in to Northeastern accounts only (the app registration is single-tenant -- see
+// authClientId's description). Matches what az containerapp auth microsoft update /
+// az containerapp auth update --action RedirectToLoginPage produced by hand.
+resource appAuth 'Microsoft.App/containerApps/authConfigs@2026-07-01' = if (!empty(authClientId)) {
+  parent: app
+  name: 'current'
+  properties: {
+    platform: { enabled: true }
+    globalValidation: {
+      unauthenticatedClientAction: 'RedirectToLoginPage'
+      redirectToProvider: 'azureactivedirectory'
+    }
+    identityProviders: {
+      azureActiveDirectory: {
+        registration: {
+          clientId: authClientId
+          clientSecretSettingName: 'aad-client-secret'
+          openIdIssuer: 'https://login.microsoftonline.com/${subscription().tenantId}/v2.0'
+        }
+      }
+    }
+    login: {
+      preserveUrlFragmentsForLogins: false
     }
   }
 }
