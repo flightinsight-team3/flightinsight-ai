@@ -83,6 +83,15 @@ az ad app credential reset --id <appId> --display-name ca-fi-app-auth-secret --y
   --query password -o tsv
 # paste the output straight into Key Vault, never into a file or the terminal history:
 az keyvault secret set --vault-name kv-fi-wbl5sr --name ca-fi-app-auth-secret --value <paste>
+
+# Required: az ad app create does not enable ID token issuance. Container Apps' sign-in uses the
+# hybrid flow (response_type=code+id_token); without this, Entra ID silently drops the id_token
+# from the callback and the app's own /.auth/login/aad/callback returns 401 after a successful
+# sign-in (no error shown on Microsoft's login page, since the authorization itself succeeds).
+OBJ_ID=$(az ad app show --id <appId> --query id -o tsv)
+az rest --method PATCH --uri "https://graph.microsoft.com/v1.0/applications/$OBJ_ID" \
+  --headers "Content-Type=application/json" \
+  --body '{"web":{"implicitGrantSettings":{"enableIdTokenIssuance":true}}}'
 ```
 
 Rotate the secret the same way (`az ad app credential reset`, then `az keyvault secret set`) before

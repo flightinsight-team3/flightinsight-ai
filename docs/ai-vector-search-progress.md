@@ -240,7 +240,7 @@ Three items remain on this module; two wait on other modules.
 - [x] Test the route network tool on the real graph. It connects with the Gremlin read-only key (`COSMOS_GREMLIN_KEY`), because Gremlin on Cosmos DB has no Entra ID sign-in
 - [x] Make answers faster: about 39 s to about 3 s per question (3 test questions, same answers), mostly by lowering Gemini's thinking level
 - [x] Embed questions with the Ollama container in Azure (`EMBEDDING_BASE_URL`): same vectors as local Ollama (cosine 1.0), about 3 s per search once it is warm
-- [ ] Deploy Streamlit to Azure (see "Moving to the cloud")
+- [x] Deploy Streamlit to Azure (see "Moving to the cloud")
 - [x] Choose the default LLM: `gemini-3.5-flash-lite`
 - [x] Flight lookup (`lookup_flight`) and weather impact (`get_weather_impact`) tools, switched on when `SQL_SERVER` is set
 - [x] Read delay causes and best departure hours in the route tools (checked on real data)
@@ -252,9 +252,9 @@ Three items remain on this module; two wait on other modules.
 
 | Item | Effect on this module | Who |
 | --- | --- | --- |
-| Add the SQL server's Microsoft Entra admin to the Bicep templates. It was set by hand on 2026-12-04 (Jing Chen, agreed with Jinkun Zhao) | A redeploy could remove it, and flight lookup and weather questions (3, 2b) would stop working | Jinkun Zhao |
-| Restrict the Ollama container's ingress (it is public, with no sign-in or IP rules), and keep one replica running on demo day | Anyone with the address could delete or replace the model and break report search; a cold start adds about a minute to the first question | Jinkun Zhao |
-| Install `requirements-app.txt` in CI | Agent tests are skipped in CI (they need LangChain) | Jinkun Zhao |
+| ~~Add the SQL server's Microsoft Entra admin to the Bicep templates.~~ Done: it's now the `sqlAadAdmin` resource in `infra/core.bicep`, so a redeploy no longer removes it | Resolved | Jinkun Zhao |
+| Restrict the Ollama container's ingress (it is public, with no sign-in or IP rules), and keep one replica running on demo day | Deliberately skipped, not done: the Function App (Flex Consumption) and the Streamlit app have no fixed outbound IP to allow, so a real restriction needs a custom VNet. Mitigated instead by the image having no volume -- the model is baked in, so tampering self-heals on the next scale-to-zero (see `docs/architecture.md`'s decisions table). Still true: a cold start adds about a minute to the first question, and `ollamaMinReplicas` should be bumped to 1 before a demo | Jinkun Zhao |
+| ~~Install `requirements-app.txt` in CI~~ Done since 2026-12-01 (`.github/workflows/ci.yml`) | Resolved | Jinkun Zhao |
 
 **Open questions for the team**
 
@@ -274,8 +274,8 @@ resources is written; deploying it waits on infrastructure.
 | --- | --- | --- | --- |
 | ASRS download | Azure Functions `/api/asrs/ingest` | Yes; in ADF `PL_ASRS_Month`, which runs inside `PL_Master_Monthly` next to BTS and NOAA (Jinkun Zhao) | Done: pipelines published 2026-12-05; a test run for 202401 succeeded in 47 s (412 reports downloaded to `raw/asrs/202401/`) |
 | ASRS embedding | Azure Functions `/api/asrs/embed` | Yes; `PL_ASRS_Month` repeats the call in an Until loop until `done` | Done: in the same test run all 412 reports were already in Cosmos, so 0 were embedded and the loop ended after one call. A month with new reports has not been run in Azure yet |
-| Ollama + nomic-embed-text | Azure Container Apps (`ca-fi-ollama`) | **Running**; `app/docker/ollama.Dockerfile` (model built into the image). The Function App and the laptop app (`EMBEDDING_BASE_URL`) use it | Done (Jinkun Zhao). Open: ingress is public without IP rules; it scales to zero (about 1 min cold start) |
-| Streamlit + agent | Azure Container Apps (public URL) | **Image built, tested and pushed** to the team registry as `flightinsight-app:latest` (also tagged `2026-12-05`); `app/docker/app.Dockerfile` now installs the SQL Server ODBC driver | A Container App from that image with a managed identity, Cosmos data role, Gremlin read-only key and `GOOGLE_API_KEY` from Key Vault, a `db_datareader` user in `flightinsight-dev`, `EMBEDDING_BASE_URL` set to the Ollama container, sign-in limited to university accounts (Jinkun Zhao) |
+| Ollama + nomic-embed-text | Azure Container Apps (`ca-fi-ollama`) | **Running**; `app/docker/ollama.Dockerfile` (model built into the image). The Function App and the laptop app (`EMBEDDING_BASE_URL`) use it | Done (Jinkun Zhao). Open: ingress is still public without IP rules (deliberately skipped, see risks table above); it scales to zero (about 1 min cold start) |
+| Streamlit + agent | Azure Container Apps (`ca-fi-app`, public URL) | **Done** (Jinkun Zhao, 2026-12-05): deployed with a managed identity, Cosmos NoSQL Data Reader role, Gremlin read-only key and `GOOGLE_API_KEY` from Key Vault, a `db_datareader` user in `flightinsight-dev`, `EMBEDDING_BASE_URL` set to the Ollama container, and sign-in limited to Northeastern accounts (Container Apps built-in Entra ID auth, single-tenant app registration) | — |
 
 The app image was tested on a laptop on 2026-12-05, with short-lived tokens from `az login`
 standing in for the managed identity: the ODBC driver loads, the Streamlit server answers, and
