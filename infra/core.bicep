@@ -30,6 +30,9 @@ param googleApiKey string
 @description('Client ID of the Entra ID app registration that gates the Streamlit app to Northeastern sign-ins. Not secret (it is not a credential by itself); empty = no sign-in requirement. See containerapps.bicep for how the registration and its Key Vault-stored client secret are created.')
 param authClientId string = ''
 
+@description('Minimum Ollama replicas, passed to containerapps.bicep. 0 scales to zero when idle; 1 keeps it warm for a demo.')
+param ollamaMinReplicas int = 0
+
 param tags object = {
   project: 'flightinsight'
   team: 'team3'
@@ -266,6 +269,7 @@ module aiPlatform 'containerapps.bicep' = {
     cosmosGraphEndpoint: 'wss://${names.cosmosGraph}.gremlin.cosmos.azure.com:443/'
     sqlServerFqdn: sqlHost
     authClientId: authClientId
+    ollamaMinReplicas: ollamaMinReplicas
   }
 }
 
