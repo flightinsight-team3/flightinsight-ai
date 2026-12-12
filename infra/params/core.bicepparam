@@ -19,6 +19,6 @@ param googleApiKey = readEnvironmentVariable('GOOGLE_API_KEY')
 // Not secret -- it's a client ID, not a credential -- so it's fine to commit.
 param authClientId = 'f4a878dc-a88f-4c2c-b8de-f32c14bdc5f3'
 
-// Keep Ollama warm through the 12/10 demo (no cold start on the first safety-report question).
-// Set back to 0 after the demo.
-param ollamaMinReplicas = 1
+// Ollama scales to zero when idle (about a minute of cold start on the first safety-report
+// question). Set to 1 before a demo to keep it warm.
+param ollamaMinReplicas = 0
